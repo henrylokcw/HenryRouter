@@ -1,0 +1,58 @@
+#!/bin/sh
+# HenryRouter first-boot setup (Cudy TR1200)
+
+mkdir -p /etc/henryrouter /mnt/usb /tmp/dnsmasq.d
+
+# Hostname & router.local resolution
+uci set system.@system[0].hostname='router'
+uci commit system
+
+uci set network.lan.ipaddr='192.168.8.1'
+uci commit network
+
+uci set dhcp.@dnsmasq[0].domain='local'
+uci set dhcp.@dnsmasq[0].local='/local/'
+uci set dhcp.@dnsmasq[0].confdir='/tmp/dnsmasq.d'
+uci add dhcp domain >/dev/null
+uci set dhcp.@domain[-1].name='router.local'
+uci set dhcp.@domain[-1].ip='192.168.8.1'
+uci commit dhcp
+
+# Default admin password for HenryRouter UI
+if [ ! -f /etc/henryrouter/password ]; then
+  printf 'admin' > /etc/henryrouter/password
+  chmod 600 /etc/henryrouter/password
+fi
+
+# First-launch open public WiFi: HenryRouter-Setup
+uci set wireless.radio0.disabled='0'
+uci set wireless.default_radio0.ssid='HenryRouter-Setup'
+uci set wireless.default_radio0.encryption='none'
+uci set wireless.default_radio0.disabled='0'
+if uci -q get wireless.radio1 >/dev/null 2>&1; then
+  uci set wireless.radio1.disabled='0'
+  uci set wireless.default_radio1.ssid='HenryRouter-5G'
+  uci set wireless.default_radio1.encryption='none'
+  uci set wireless.default_radio1.disabled='0'
+fi
+uci commit wireless
+
+# Ensure uhttpd serves HenryRouter UI at /
+uci set uhttpd.main.home='/www'
+uci set uhttpd.main.index_page='index.html'
+uci set uhttpd.main.cgi_prefix='/cgi-bin'
+uci commit uhttpd
+
+# Default mode
+echo "router" > /etc/henryrouter/mode
+
+# Cron job for parental controls (every minute)
+touch /etc/crontabs/root
+grep -q "henryrouter-parental" /etc/crontabs/root || echo "* * * * * /usr/bin/henryrouter-parental" >> /etc/crontabs/root
+
+# Enable services
+/etc/init.d/uhttpd enable
+/etc/init.d/cron enable
+/etc/init.d/ksmbd enable 2>/dev/null || true
+
+exit 0

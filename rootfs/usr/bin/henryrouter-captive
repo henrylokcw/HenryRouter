@@ -1,0 +1,46 @@
+#!/bin/sh
+# HenryRouter Captive Portal Helper
+# Detects upstream captive portal when in WISP mode and lets the first connected
+# device trigger the captive portal login page seamlessly.
+
+PROBE_URL="http://connectivitycheck.gstatic.com/generate_204"
+REDIR_FLAG="/etc/henryrouter/captive_enabled"
+
+check_portal() {
+  hdr=$(curl -sS -I -m 5 --max-redirs 0 "$PROBE_URL" 2>/dev/null)
+  code=$(printf '%s' "$hdr" | awk 'NR==1{print $2}')
+  loc=$(printf '%s' "$hdr" | awk 'tolower($1)=="location:"{print $2}' | tr -d '\r')
+  if [ "$code" = "301" ] || [ "$code" = "302" ] || [ "$code" = "307" ]; then
+    echo "$loc"
+    return 0
+  fi
+  if [ "$code" = "200" ]; then
+    echo "$PROBE_URL"
+    return 0
+  fi
+  return 1
+}
+
+case "$1" in
+  check)
+    check_portal || true
+    ;;
+  enable)
+    touch "$REDIR_FLAG"
+    # Allow DNS/HTTP probe responses from upstream to flow directly to the first
+    # connected device so iOS/Android/Windows auto-pop the captive portal sheet.
+    uci set dhcp.@dnsmasq[0].rebind_protection='0'
+    uci commit dhcp
+    /etc/init.d/dnsmasq reload >/dev/null 2>&1 || true
+    ;;
+  disable)
+    rm -f "$REDIR_FLAG"
+    uci set dhcp.@dnsmasq[0].rebind_protection='1'
+    uci commit dhcp
+    /etc/init.d/dnsmasq reload >/dev/null 2>&1 || true
+    ;;
+  *)
+    echo "Usage: $0 {check|enable|disable}"
+    exit 1
+    ;;
+esac

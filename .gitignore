@@ -1,0 +1,4 @@
+build/
+*.tar.zst
+*.bin
+.DS_Store

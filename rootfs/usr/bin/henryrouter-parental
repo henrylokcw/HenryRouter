@@ -1,0 +1,29 @@
+#!/bin/sh
+# HenryRouter Parental Controls Schedule Enforcer (runs via cron every minute)
+
+RULES="/etc/henryrouter/parental_rules"
+[ -f "$RULES" ] || exit 0
+
+NOW=$(date +%H%M)
+
+nft add table inet henryrouter_parental 2>/dev/null || true
+nft flush table inet henryrouter_parental 2>/dev/null || true
+nft add chain inet henryrouter_parental forward '{ type filter hook forward priority 1; policy accept; }' 2>/dev/null || true
+
+while IFS='|' read -r mac start end; do
+  [ -z "$mac" ] && continue
+  s=$(printf '%s' "$start" | tr -d ':')
+  e=$(printf '%s' "$end" | tr -d ':')
+  blocked=0
+  if [ "$s" -le "$e" ]; then
+    [ "$NOW" -ge "$s" ] && [ "$NOW" -lt "$e" ] && blocked=1
+  else
+    # Overnight window (e.g. 22:00 - 07:00)
+    if [ "$NOW" -ge "$s" ] || [ "$NOW" -lt "$e" ]; then
+      blocked=1
+    fi
+  fi
+  if [ "$blocked" -eq 1 ]; then
+    nft add rule inet henryrouter_parental forward ether saddr "$mac" drop 2>/dev/null || true
+  fi
+done < "$RULES"
