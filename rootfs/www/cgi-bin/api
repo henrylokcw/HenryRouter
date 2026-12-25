@@ -307,7 +307,14 @@ case "$ACTION" in
       openvpn --config "$VPN_DIR/client.ovpn" --daemon >/dev/null 2>&1 || true
     else
       printf '%s\n' "$cfg" > "$VPN_DIR/wg0.conf"
-      command -v wg-quick >/dev/null 2>&1 && (wg-quick down "$VPN_DIR/wg0.conf" >/dev/null 2>&1; wg-quick up "$VPN_DIR/wg0.conf" >/dev/null 2>&1) || true
+      # Native OpenWrt WireGuard bring-up (no wg-quick required)
+      ip link del wg0 >/dev/null 2>&1 || true
+      wg_addr=$(awk -F'=' '/^Address[[:space:]]*=/{gsub(/ /,"",$2); print $2; exit}' "$VPN_DIR/wg0.conf")
+      grep -viE '^(Address|DNS|MTU|Table|PreUp|PostUp|PreDown|PostDown)[[:space:]]*=' "$VPN_DIR/wg0.conf" > "$VPN_DIR/wg0.stripped.conf"
+      ip link add wg0 type wireguard 2>/dev/null || true
+      [ -n "$wg_addr" ] && ip addr add "$wg_addr" dev wg0 2>/dev/null || true
+      wg setconf wg0 "$VPN_DIR/wg0.stripped.conf" 2>/dev/null || true
+      ip link set wg0 up 2>/dev/null || true
     fi
     json_header
     printf '{"ok":true}\n'
@@ -315,7 +322,7 @@ case "$ACTION" in
 
   vpn_stop)
     killall openvpn >/dev/null 2>&1 || true
-    command -v wg-quick >/dev/null 2>&1 && wg-quick down "$VPN_DIR/wg0.conf" >/dev/null 2>&1 || true
+    ip link del wg0 >/dev/null 2>&1 || true
     json_header
     printf '{"ok":true}\n'
     ;;
