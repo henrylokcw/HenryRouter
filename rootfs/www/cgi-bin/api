@@ -168,6 +168,10 @@ case "$ACTION" in
       fi
       uci commit network
       uci commit wireless
+      # Ensure wwan is in the firewall wan zone for NAT/masquerading & forwarding
+      uci -q add_list firewall.@zone[1].network='wwan' 2>/dev/null || true
+      uci commit firewall
+      /etc/init.d/firewall reload >/dev/null 2>&1 || true
       if [ "$captive" = "true" ]; then
         touch "$CONF_DIR/captive_enabled"
         /usr/bin/henryrouter-captive enable >/dev/null 2>&1 || true
