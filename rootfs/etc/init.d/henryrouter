@@ -1,0 +1,13 @@
+#!/bin/sh /etc/rc.common
+# HenryRouter Boot Service
+
+START=98
+
+start() {
+  /usr/bin/henryrouter-cron >/dev/null 2>&1 || true
+  /usr/bin/henryrouter-blocker >/dev/null 2>&1 || true
+  /usr/bin/henryrouter-parental >/dev/null 2>&1 || true
+  /usr/bin/henryrouter-led sync >/dev/null 2>&1 || true
+  # Restore active VPN in background after network comes up
+  (sleep 8 && /usr/bin/henryrouter-vpn restore && /usr/bin/henryrouter-led sync) >/dev/null 2>&1 &
+}

@@ -10,7 +10,7 @@ if ubus call network.interface.wwan status 2>/dev/null | jsonfilter -e '@["ipv4-
   exit 0
 fi
 
-# Scan nearby SSIDs once
+# Scan nearby SSIDs on 2.4GHz and 5GHz
 SCANNED=$(iwinfo radio0 scan 2>/dev/null | awk -F'"' '/ESSID:/{print $2}')
 [ -z "$SCANNED" ] && exit 0
 
@@ -20,6 +20,8 @@ while IFS='|' read -r ssid sec ident key; do
   [ -z "$ssid" ] && continue
   if printf '%s\n' "$SCANNED" | grep -qxF "$ssid"; then
     [ "$CURRENT_SSID" = "$ssid" ] && exit 0
+    uci set network.wwan=interface
+    uci set network.wwan.proto='dhcp'
     uci set wireless.wwan=wifi-iface
     uci set wireless.wwan.device='radio0'
     uci set wireless.wwan.mode='sta'
@@ -42,7 +44,13 @@ while IFS='|' read -r ssid sec ident key; do
     else
       uci set wireless.wwan.encryption='none'
     fi
+    uci commit network
     uci commit wireless
+    if ! uci -q get firewall.@zone[1].network | grep -qw "wwan"; then
+      uci add_list firewall.@zone[1].network='wwan'
+      uci commit firewall
+      /etc/init.d/firewall reload >/dev/null 2>&1 || true
+    fi
     wifi reload >/dev/null 2>&1 &
     exit 0
   fi

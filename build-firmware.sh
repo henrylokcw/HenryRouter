@@ -23,10 +23,19 @@ cp -a "$ROOT_DIR/rootfs" "$STAGE"
 mkdir -p "$STAGE/www"
 cp -a "$ROOT_DIR/webui/"* "$STAGE/www/"
 chmod +x "$STAGE/www/cgi-bin/api" \
+         "$STAGE/www/cgi-bin/upload" \
          "$STAGE/etc/uci-defaults/99-henryrouter" \
+         "$STAGE/etc/init.d/henryrouter" \
+         "$STAGE/etc/hotplug.d/button/50-henryrouter-switch" \
+         "$STAGE/etc/rc.button/BTN_0" \
          "$STAGE/usr/bin/henryrouter-captive" \
          "$STAGE/usr/bin/henryrouter-parental" \
-         "$STAGE/usr/bin/henryrouter-autoconnect"
+         "$STAGE/usr/bin/henryrouter-autoconnect" \
+         "$STAGE/usr/bin/henryrouter-led" \
+         "$STAGE/usr/bin/henryrouter-switch" \
+         "$STAGE/usr/bin/henryrouter-vpn" \
+         "$STAGE/usr/bin/henryrouter-blocker" \
+         "$STAGE/usr/bin/henryrouter-cron"
 
 # 2. Download OpenWrt ImageBuilder if not cached
 if [ ! -d "$IB_DIR" ]; then

@@ -1,0 +1,79 @@
+#!/bin/sh
+# HenryRouter Content Blocker & AdBlock Engine (dnsmasq + nftables)
+
+CONF_DIR="/etc/henryrouter"
+BLOCK_DOMAINS="$CONF_DIR/blocked_domains"
+BLOCK_IPS="$CONF_DIR/blocked_ips"
+PAUSED_MACS="$CONF_DIR/paused_macs"
+ADBLOCK_DEFAULT="$CONF_DIR/adblock_default.txt"
+ADBLOCK_CUSTOM="$CONF_DIR/adblock_custom.txt"
+DNSMASQ_DIR="/tmp/dnsmasq.d"
+DNSMASQ_OUT="$DNSMASQ_DIR/henryrouter_block.conf"
+
+mkdir -p "$CONF_DIR" "$DNSMASQ_DIR"
+
+# Ensure dnsmasq loads confdir
+if [ "$(uci -q get dhcp.@dnsmasq[0].confdir)" != "$DNSMASQ_DIR" ]; then
+  uci set dhcp.@dnsmasq[0].confdir="$DNSMASQ_DIR"
+  uci commit dhcp
+fi
+
+ADBLOCK_ON=$(cat "$CONF_DIR/adblock_enabled" 2>/dev/null || echo "1")
+DNS_HIJACK=$(cat "$CONF_DIR/dns_hijack" 2>/dev/null || echo "1")
+
+# Build combined deduplicated domain blocklist
+TMP_LIST="/tmp/hr_domains.tmp"
+: > "$TMP_LIST"
+
+extract_domains() {
+  local f="$1"
+  [ -f "$f" ] || return 0
+  # Supports bare domains ("ads.example.com") AND hosts format ("0.0.0.0 ads.example.com")
+  awk '
+    /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+    {
+      gsub(/\r/, "")
+      dom = ($1 ~ /^(0\.0\.0\.0|127\.0\.0\.1|::)$/) ? $2 : $1
+      gsub(/^https?:\/\//, "", dom)
+      sub(/\/.*$/, "", dom)
+      dom = tolower(dom)
+      if (dom ~ /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/ && dom !~ /^(localhost|broadcasthost|local)$/) print dom
+    }
+  ' "$f" >> "$TMP_LIST"
+}
+
+[ "$ADBLOCK_ON" = "1" ] && extract_domains "$ADBLOCK_DEFAULT"
+[ "$ADBLOCK_ON" = "1" ] && extract_domains "$ADBLOCK_CUSTOM"
+extract_domains "$BLOCK_DOMAINS"
+
+sort -u "$TMP_LIST" | awk '{ printf "address=/%s/0.0.0.0\n", $0 }' > "$DNSMASQ_OUT"
+rm -f "$TMP_LIST"
+
+/etc/init.d/dnsmasq restart >/dev/null 2>&1 || /etc/init.d/dnsmasq reload >/dev/null 2>&1 || true
+
+# Apply nftables rules for blocked IPs, paused MACs, and optional DNS hijack
+if command -v nft >/dev/null 2>&1; then
+  nft delete table inet henryrouter_filter >/dev/null 2>&1 || true
+  nft add table inet henryrouter_filter 2>/dev/null || true
+  nft add chain inet henryrouter_filter forward '{ type filter hook forward priority 0; policy accept; }' 2>/dev/null || true
+
+  if [ -f "$BLOCK_IPS" ]; then
+    while IFS= read -r ip; do
+      [ -n "$ip" ] && nft add rule inet henryrouter_filter forward ip daddr "$ip" drop 2>/dev/null || true
+    done < "$BLOCK_IPS"
+  fi
+
+  if [ -f "$PAUSED_MACS" ]; then
+    while IFS= read -r mac; do
+      [ -n "$mac" ] && nft add rule inet henryrouter_filter forward ether saddr "$mac" drop 2>/dev/null || true
+    done < "$PAUSED_MACS"
+  fi
+
+  # Optional DNS Hijack: redirect LAN DNS (UDP/TCP 53) to router so hardcoded 8.8.8.8 cannot bypass blocker
+  if [ "$DNS_HIJACK" = "1" ]; then
+    LAN_IP=$(uci -q get network.lan.ipaddr || echo "192.168.8.1")
+    nft add chain inet henryrouter_filter prerouting '{ type nat hook prerouting priority dstnat; policy accept; }' 2>/dev/null || true
+    nft add rule inet henryrouter_filter prerouting iifname "br-lan" ip daddr != "$LAN_IP" udp dport 53 dnat ip to "$LAN_IP":53 2>/dev/null || true
+    nft add rule inet henryrouter_filter prerouting iifname "br-lan" ip daddr != "$LAN_IP" tcp dport 53 dnat ip to "$LAN_IP":53 2>/dev/null || true
+  fi
+fi

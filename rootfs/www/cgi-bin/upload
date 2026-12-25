@@ -1,0 +1,42 @@
+#!/bin/sh
+# HenryRouter Binary Firmware Upload CGI (/cgi-bin/upload)
+# Accepts raw binary POST body of a sysupgrade.bin image with Bearer token auth.
+
+TOKEN_DIR="/tmp/henryrouter_tokens"
+
+json_reply() {
+  local code="$1" body="$2"
+  printf "Status: %s\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n%s\n" "$code" "$body"
+}
+
+tok=$(printf '%s' "$HTTP_AUTHORIZATION" | sed 's/^Bearer //')
+if [ -z "$tok" ] || [ ! -f "$TOKEN_DIR/$tok" ]; then
+  json_reply "401 Unauthorized" '{"ok":false,"error":"Unauthorized"}'
+  exit 0
+fi
+
+if [ "$REQUEST_METHOD" != "POST" ] || [ -z "$CONTENT_LENGTH" ] || [ "$CONTENT_LENGTH" -le 1000000 ]; then
+  json_reply "400 Bad Request" '{"ok":false,"error":"Invalid firmware file size"}'
+  exit 0
+fi
+
+keep=$(printf '%s' "$QUERY_STRING" | sed -n 's/.*keep=\([01]\).*/\1/p')
+[ -z "$keep" ] && keep="1"
+
+rm -f /tmp/henryrouter.bin
+# Stream raw body directly to /tmp/henryrouter.bin
+cat > /tmp/henryrouter.bin
+
+if ! sysupgrade -T /tmp/henryrouter.bin >/dev/null 2>&1; then
+  rm -f /tmp/henryrouter.bin
+  json_reply "400 Bad Request" '{"ok":false,"error":"Invalid or incompatible firmware image (sysupgrade -T failed)"}'
+  exit 0
+fi
+
+json_reply "200 OK" '{"ok":true,"message":"Firmware verified! Flashing and rebooting now..."}'
+
+if [ "$keep" = "0" ]; then
+  (sleep 1 && sysupgrade -n /tmp/henryrouter.bin) >/dev/null 2>&1 &
+else
+  (sleep 1 && sysupgrade /tmp/henryrouter.bin) >/dev/null 2>&1 &
+fi

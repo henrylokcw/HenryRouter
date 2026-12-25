@@ -1,0 +1,75 @@
+#!/bin/sh
+# HenryRouter LED Controller (Cudy TR1200: white:status & red:power)
+
+CONF_DIR="/etc/henryrouter"
+LED_MODE=$(cat "$CONF_DIR/led_mode" 2>/dev/null || echo "auto")
+
+find_led() {
+  for p in /sys/class/leds/*"$1"*; do
+    [ -d "$p" ] && { echo "$p"; return 0; }
+  done
+  return 1
+}
+
+set_led() {
+  local path="$1" val="$2" trig="${3:-none}"
+  [ -d "$path" ] || return 0
+  echo "$trig" > "$path/trigger" 2>/dev/null || true
+  echo "$val" > "$path/brightness" 2>/dev/null || true
+}
+
+WHITE_LED=$(find_led "white" || find_led "status" || true)
+RED_LED=$(find_led "red" || find_led "power" || true)
+
+all_off() {
+  for p in /sys/class/leds/*; do
+    [ -d "$p" ] || continue
+    set_led "$p" 0 none
+  done
+}
+
+sync_led() {
+  if [ "$LED_MODE" = "off" ]; then
+    all_off
+    return 0
+  fi
+
+  # Check if router is setup AND has active WAN/WWAN IP
+  wan_ip=$(ubus call network.interface.wan status 2>/dev/null | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null)
+  [ -z "$wan_ip" ] && wan_ip=$(ubus call network.interface.wwan status 2>/dev/null | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null)
+
+  if [ -f "$CONF_DIR/setup_done" ] && [ -n "$wan_ip" ]; then
+    # Setup complete & network connected -> solid white LED, red off
+    [ -n "$RED_LED" ] && set_led "$RED_LED" 0 none
+    [ -n "$WHITE_LED" ] && set_led "$WHITE_LED" 255 none
+  else
+    # Not setup or no network -> red LED on, white off
+    [ -n "$WHITE_LED" ] && set_led "$WHITE_LED" 0 none
+    [ -n "$RED_LED" ] && set_led "$RED_LED" 255 none
+  fi
+}
+
+case "${1:-sync}" in
+  off)
+    echo "off" > "$CONF_DIR/led_mode"
+    all_off
+    ;;
+  auto|on)
+    echo "auto" > "$CONF_DIR/led_mode"
+    LED_MODE="auto"
+    sync_led
+    ;;
+  toggle)
+    if [ "$LED_MODE" = "off" ]; then
+      echo "auto" > "$CONF_DIR/led_mode"
+      LED_MODE="auto"
+      sync_led
+    else
+      echo "off" > "$CONF_DIR/led_mode"
+      all_off
+    fi
+    ;;
+  sync|*)
+    sync_led
+    ;;
+esac

@@ -1,0 +1,180 @@
+#!/bin/sh
+# HenryRouter VPN Manager (WireGuard + OpenVPN + Named Profiles + Per-Device Policy Routing)
+
+CONF_DIR="/etc/henryrouter"
+VPN_DIR="$CONF_DIR/vpn"
+PROF_DIR="$VPN_DIR/profiles"
+VPN_BYPASS="$CONF_DIR/vpn_bypass_macs"
+VPN_ONLY="$CONF_DIR/vpn_only_macs"
+FWMARK="0x20"
+TABLE_ID="200"
+
+mkdir -p "$VPN_DIR" "$PROF_DIR"
+
+ensure_fw_vpn_zone() {
+  local dev="$1"
+  if ! uci -q get firewall.@zone[1].device | grep -qw "$dev"; then
+    uci -q add_list firewall.@zone[1].device="$dev"
+    uci commit firewall
+    /etc/init.d/firewall reload >/dev/null 2>&1 || true
+  fi
+}
+
+clear_policy() {
+  nft delete table inet henryrouter_vpn >/dev/null 2>&1 || true
+  while ip rule del fwmark "$FWMARK" lookup "$TABLE_ID" 2>/dev/null; do :; done
+  ip route flush table "$TABLE_ID" 2>/dev/null || true
+}
+
+apply_policy() {
+  clear_policy
+  local dev=""
+  if ip link show wg0 >/dev/null 2>&1; then
+    dev="wg0"
+  elif ip link show tun0 >/dev/null 2>&1; then
+    dev="tun0"
+  else
+    return 0
+  fi
+
+  local mode=$(cat "$VPN_DIR/routing_mode" 2>/dev/null || echo "all")
+  local ep_ip=$(cat "$VPN_DIR/current_ep_ip" 2>/dev/null || echo "")
+
+  # Put VPN default route in dedicated routing table 200
+  ip route replace default dev "$dev" table "$TABLE_ID" 2>/dev/null || return 0
+  ip rule add fwmark "$FWMARK" lookup "$TABLE_ID" pref 200 2>/dev/null || true
+
+  # Use nftables to mark LAN traffic destined for internet (never touching local/private IPs or endpoint!)
+  nft add table inet henryrouter_vpn 2>/dev/null || true
+  nft add chain inet henryrouter_vpn prerouting '{ type filter hook prerouting priority mangle; policy accept; }' 2>/dev/null || true
+  nft add chain inet henryrouter_vpn postrouting '{ type nat hook postrouting priority srcnat; policy accept; }' 2>/dev/null || true
+  nft add chain inet henryrouter_vpn forward '{ type filter hook forward priority mangle; policy accept; }' 2>/dev/null || true
+
+  # NAT masquerade & MSS clamping on VPN tunnel so LAN clients never stall on MTU
+  nft add rule inet henryrouter_vpn postrouting oifname "$dev" masquerade 2>/dev/null || true
+  nft add rule inet henryrouter_vpn forward oifname "$dev" tcp flags syn tcp option maxseg size set rt mtu 2>/dev/null || true
+
+  # Never route RFC1918 local networks or the VPN endpoint itself into the tunnel
+  nft add rule inet henryrouter_vpn prerouting iifname != "br-lan" return 2>/dev/null || true
+  nft add rule inet henryrouter_vpn prerouting ip daddr '{ 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8, 224.0.0.0/4 }' return 2>/dev/null || true
+  [ -n "$ep_ip" ] && nft add rule inet henryrouter_vpn prerouting ip daddr "$ep_ip" return 2>/dev/null || true
+
+  if [ "$mode" = "selected" ]; then
+    # Only devices explicitly enabled in vpn_only_macs go through VPN
+    if [ -f "$VPN_ONLY" ]; then
+      while IFS= read -r mac; do
+        [ -n "$mac" ] && nft add rule inet henryrouter_vpn prerouting ether saddr "$mac" meta mark set "$FWMARK" 2>/dev/null || true
+      done < "$VPN_ONLY"
+    fi
+  else
+    # Default: all devices go through VPN EXCEPT those toggled off in vpn_bypass_macs
+    if [ -f "$VPN_BYPASS" ]; then
+      while IFS= read -r mac; do
+        [ -n "$mac" ] && nft add rule inet henryrouter_vpn prerouting ether saddr "$mac" return 2>/dev/null || true
+      done < "$VPN_BYPASS"
+    fi
+    nft add rule inet henryrouter_vpn prerouting meta mark set "$FWMARK" 2>/dev/null || true
+  fi
+}
+
+stop_client() {
+  clear_policy
+  killall openvpn >/dev/null 2>&1 || true
+  ip link del wg0 >/dev/null 2>&1 || true
+  rm -f "$VPN_DIR/active_profile" "$VPN_DIR/current_ep_ip"
+}
+
+resolve_ipv4() {
+  local host="$1"
+  case "$host" in
+    [0-9]*.[0-9]*.[0-9]*.[0-9]*) echo "$host"; return 0 ;;
+  esac
+  nslookup "$host" 2>/dev/null | awk '/^Address/{ip=$NF; if (ip ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) {print ip; exit}}'
+}
+
+start_wg() {
+  local cfg="$1"
+  ip link del wg0 >/dev/null 2>&1 || true
+
+  # Extract IPv4 address (supports "Address = 10.0.0.2/32, fd00::2/128")
+  local wg_addr=$(awk -F'=' 'tolower($1) ~ /^[[:space:]]*address[[:space:]]*$/ {
+    gsub(/[[:space:]]/, "", $2);
+    n=split($2, a, ",");
+    for(i=1;i<=n;i++) if(a[i] ~ /^[0-9]+\./) { print a[i]; exit }
+  }' "$cfg")
+  local wg_mtu=$(awk -F'=' 'tolower($1) ~ /^[[:space:]]*mtu[[:space:]]*$/ { gsub(/[[:space:]]/, "", $2); print $2; exit }' "$cfg")
+  local wg_ep_raw=$(awk -F'=' 'tolower($1) ~ /^[[:space:]]*endpoint[[:space:]]*$/ { gsub(/[[:space:]]/, "", $2); print $2; exit }' "$cfg")
+  local wg_ep_host=$(printf '%s' "$wg_ep_raw" | sed 's/:[0-9]*$//; s/^\[//; s/\]$//')
+  local ep_ip=$(resolve_ipv4 "$wg_ep_host")
+
+  # Strip wg-quick-only directives
+  grep -viE '^[[:space:]]*(Address|DNS|MTU|Table|PreUp|PostUp|PreDown|PostDown|SaveConfig)[[:space:]]*=' "$cfg" > "$VPN_DIR/wg0.stripped.conf"
+
+  ip link add wg0 type wireguard || return 1
+  [ -n "$wg_mtu" ] && ip link set dev wg0 mtu "$wg_mtu" 2>/dev/null || ip link set dev wg0 mtu 1420 2>/dev/null || true
+  [ -n "$wg_addr" ] && ip addr add "$wg_addr" dev wg0 2>/dev/null || true
+  wg setconf wg0 "$VPN_DIR/wg0.stripped.conf" || { ip link del wg0 2>/dev/null; return 1; }
+  ip link set wg0 up || return 1
+
+  [ -n "$ep_ip" ] && echo "$ep_ip" > "$VPN_DIR/current_ep_ip"
+  ensure_fw_vpn_zone wg0
+  apply_policy
+}
+
+start_ovpn() {
+  local cfg="$1"
+  killall openvpn >/dev/null 2>&1 || true
+  # Run with --route-nopull so our policy routing table controls traffic cleanly
+  openvpn --config "$cfg" --dev tun0 --route-nopull --daemon >/dev/null 2>&1 || return 1
+  # Wait briefly for tun0 to come up
+  local i=0
+  while [ "$i" -lt 15 ]; do
+    ip link show tun0 >/dev/null 2>&1 && break
+    sleep 1
+    i=$((i + 1))
+  done
+  ip link show tun0 >/dev/null 2>&1 || return 1
+  ensure_fw_vpn_zone tun0
+  apply_policy
+}
+
+start_profile() {
+  local name="$1"
+  stop_client
+  if [ -f "$PROF_DIR/${name}.conf" ]; then
+    echo "wireguard" > "$VPN_DIR/proto"
+    echo "$name" > "$VPN_DIR/last_profile"
+    if start_wg "$PROF_DIR/${name}.conf"; then
+      echo "$name" > "$VPN_DIR/active_profile"
+      return 0
+    fi
+  elif [ -f "$PROF_DIR/${name}.ovpn" ]; then
+    echo "openvpn" > "$VPN_DIR/proto"
+    echo "$name" > "$VPN_DIR/last_profile"
+    if start_ovpn "$PROF_DIR/${name}.ovpn"; then
+      echo "$name" > "$VPN_DIR/active_profile"
+      return 0
+    fi
+  fi
+  return 1
+}
+
+case "$1" in
+  start)
+    start_profile "$2"
+    ;;
+  stop)
+    stop_client
+    ;;
+  policy)
+    apply_policy
+    ;;
+  restore)
+    act=$(cat "$VPN_DIR/active_profile" 2>/dev/null)
+    [ -n "$act" ] && start_profile "$act" >/dev/null 2>&1 || true
+    ;;
+  *)
+    echo "Usage: $0 {start <name>|stop|policy|restore}"
+    exit 1
+    ;;
+esac

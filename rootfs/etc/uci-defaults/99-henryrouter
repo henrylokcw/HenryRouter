@@ -1,10 +1,17 @@
 #!/bin/sh
-# HenryRouter first-boot setup (Cudy TR1200)
+# HenryRouter v2.0 first-boot setup (Cudy TR1200)
 
-mkdir -p /etc/henryrouter /mnt/usb /tmp/dnsmasq.d
+mkdir -p /etc/henryrouter/vpn/profiles /mnt/usb /tmp/dnsmasq.d
 
-# Do not overwrite existing settings on subsequent firmware upgrades
+# Always ensure init script & cron are enabled on upgrades
+/etc/init.d/henryrouter enable 2>/dev/null || true
+/etc/init.d/uhttpd enable 2>/dev/null || true
+/etc/init.d/cron enable 2>/dev/null || true
+/etc/init.d/ksmbd enable 2>/dev/null || true
+
+# Do not overwrite existing user settings on subsequent firmware upgrades
 if [ -f /etc/henryrouter/initialized ]; then
+  /usr/bin/henryrouter-cron >/dev/null 2>&1 || true
   exit 0
 fi
 
@@ -23,7 +30,7 @@ uci set dhcp.@domain[-1].name='router.local'
 uci set dhcp.@domain[-1].ip='192.168.8.1'
 uci commit dhcp
 
-# Default admin password for HenryRouter UI
+# Default admin password
 if [ ! -f /etc/henryrouter/password ]; then
   printf 'admin' > /etc/henryrouter/password
   chmod 600 /etc/henryrouter/password
@@ -33,33 +40,34 @@ fi
 uci set wireless.radio0.disabled='0'
 uci set wireless.default_radio0.ssid='HenryRouter-Setup'
 uci set wireless.default_radio0.encryption='none'
+uci -q delete wireless.default_radio0.key
 uci set wireless.default_radio0.disabled='0'
 if uci -q get wireless.radio1 >/dev/null 2>&1; then
   uci set wireless.radio1.disabled='0'
   uci set wireless.default_radio1.ssid='HenryRouter-5G'
   uci set wireless.default_radio1.encryption='none'
+  uci -q delete wireless.default_radio1.key
   uci set wireless.default_radio1.disabled='0'
 fi
 uci commit wireless
 
-# Ensure uhttpd serves HenryRouter UI at /
+# Ensure uhttpd serves HenryRouter UI at / and supports larger uploads for firmware .bin
 uci set uhttpd.main.home='/www'
 uci set uhttpd.main.index_page='index.html'
 uci set uhttpd.main.cgi_prefix='/cgi-bin'
+uci set uhttpd.main.script_timeout='180'
+uci set uhttpd.main.network_timeout='120'
 uci commit uhttpd
 
-# Default mode
+# Defaults
 echo "router" > /etc/henryrouter/mode
+echo "auto" > /etc/henryrouter/led_mode
+echo "vpn" > /etc/henryrouter/switch_action
+echo "1" > /etc/henryrouter/adblock_enabled
+echo "1" > /etc/henryrouter/dns_hijack
+echo "all" > /etc/henryrouter/vpn/routing_mode
 
-# Cron job for parental controls & auto-connect (every minute)
-touch /etc/crontabs/root
-grep -q "henryrouter-parental" /etc/crontabs/root || echo "* * * * * /usr/bin/henryrouter-parental" >> /etc/crontabs/root
-grep -q "henryrouter-autoconnect" /etc/crontabs/root || echo "* * * * * /usr/bin/henryrouter-autoconnect" >> /etc/crontabs/root
-
-# Enable services
-/etc/init.d/uhttpd enable
-/etc/init.d/cron enable
-/etc/init.d/ksmbd enable 2>/dev/null || true
+/usr/bin/henryrouter-cron >/dev/null 2>&1 || true
 
 touch /etc/henryrouter/initialized
 exit 0

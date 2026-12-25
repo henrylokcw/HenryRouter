@@ -1,0 +1,43 @@
+#!/bin/sh
+# HenryRouter Cron & Smart Auto-Restart Manager
+
+CONF_DIR="/etc/henryrouter"
+CRON_FILE="/etc/crontabs/root"
+
+mkdir -p /etc/crontabs "$CONF_DIR"
+touch "$CRON_FILE"
+
+# Preserve non-henryrouter lines
+grep -v "henryrouter-" "$CRON_FILE" | grep -v "# hr-autoreboot" > "$CRON_FILE.tmp" 2>/dev/null || true
+
+# Core background jobs
+echo "* * * * * /usr/bin/henryrouter-parental" >> "$CRON_FILE.tmp"
+echo "* * * * * /usr/bin/henryrouter-autoconnect" >> "$CRON_FILE.tmp"
+echo "* * * * * /usr/bin/henryrouter-led sync" >> "$CRON_FILE.tmp"
+
+# Smart Auto-Restart schedule (format in file: enabled|freq|time|day)
+if [ -f "$CONF_DIR/autoreboot" ]; then
+  IFS='|' read -r en freq tm day < "$CONF_DIR/autoreboot"
+  if [ "$en" = "1" ] && [ -n "$tm" ]; then
+    hh=$(printf '%s' "$tm" | cut -d: -f1 | sed 's/^0//'); [ -z "$hh" ] && hh=0
+    mm=$(printf '%s' "$tm" | cut -d: -f2 | sed 's/^0//'); [ -z "$mm" ] && mm=0
+    # OpenWrt-safe reboot: sleep 70 & touch /etc/banner prevents RTC boot loops
+    cmd="sleep 70 && touch /etc/banner && reboot # hr-autoreboot"
+    case "$freq" in
+      daily)
+        echo "$mm $hh * * * $cmd" >> "$CRON_FILE.tmp"
+        ;;
+      weekly)
+        dow="${day:-0}"
+        echo "$mm $hh * * $dow $cmd" >> "$CRON_FILE.tmp"
+        ;;
+      monthly)
+        dom="${day:-1}"
+        echo "$mm $hh $dom * * $cmd" >> "$CRON_FILE.tmp"
+        ;;
+    esac
+  fi
+fi
+
+mv "$CRON_FILE.tmp" "$CRON_FILE"
+/etc/init.d/cron restart >/dev/null 2>&1 || true

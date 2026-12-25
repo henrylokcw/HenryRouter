@@ -1,0 +1,63 @@
+#!/bin/sh
+# HenryRouter Physical Toggle Switch Handler (Cudy TR1200 mode switch next to reset)
+# Usage: henryrouter-switch <pressed|released|toggle>
+
+CONF_DIR="/etc/henryrouter"
+ACTION_MODE=$(cat "$CONF_DIR/switch_action" 2>/dev/null || echo "vpn")
+STATE="$1"
+
+[ "$ACTION_MODE" = "none" ] && exit 0
+
+case "$ACTION_MODE" in
+  vpn)
+    if [ "$STATE" = "pressed" ]; then
+      active=$(cat "$CONF_DIR/vpn/last_profile" 2>/dev/null)
+      [ -n "$active" ] && /usr/bin/henryrouter-vpn start "$active" >/dev/null 2>&1 || true
+    elif [ "$STATE" = "released" ]; then
+      /usr/bin/henryrouter-vpn stop >/dev/null 2>&1 || true
+    else
+      if ip link show wg0 >/dev/null 2>&1 || pidof openvpn >/dev/null 2>&1; then
+        /usr/bin/henryrouter-vpn stop >/dev/null 2>&1 || true
+      else
+        active=$(cat "$CONF_DIR/vpn/last_profile" 2>/dev/null)
+        [ -n "$active" ] && /usr/bin/henryrouter-vpn start "$active" >/dev/null 2>&1 || true
+      fi
+    fi
+    ;;
+  wifi)
+    if [ "$STATE" = "pressed" ]; then
+      uci set wireless.default_radio0.disabled='1'
+      uci -q set wireless.default_radio1.disabled='1'
+    elif [ "$STATE" = "released" ]; then
+      uci set wireless.default_radio0.disabled='0'
+      uci -q set wireless.default_radio1.disabled='0'
+    else
+      cur=$(uci -q get wireless.default_radio0.disabled || echo 0)
+      nxt=1; [ "$cur" = "1" ] && nxt=0
+      uci set wireless.default_radio0.disabled="$nxt"
+      uci -q set wireless.default_radio1.disabled="$nxt"
+    fi
+    uci commit wireless
+    wifi reload >/dev/null 2>&1 &
+    ;;
+  adblock)
+    if [ "$STATE" = "pressed" ]; then
+      echo "1" > "$CONF_DIR/adblock_enabled"
+    elif [ "$STATE" = "released" ]; then
+      echo "0" > "$CONF_DIR/adblock_enabled"
+    else
+      cur=$(cat "$CONF_DIR/adblock_enabled" 2>/dev/null || echo 1)
+      [ "$cur" = "1" ] && echo "0" > "$CONF_DIR/adblock_enabled" || echo "1" > "$CONF_DIR/adblock_enabled"
+    fi
+    /usr/bin/henryrouter-blocker apply >/dev/null 2>&1 || true
+    ;;
+  led)
+    if [ "$STATE" = "pressed" ]; then
+      /usr/bin/henryrouter-led off
+    elif [ "$STATE" = "released" ]; then
+      /usr/bin/henryrouter-led auto
+    else
+      /usr/bin/henryrouter-led toggle
+    fi
+    ;;
+esac

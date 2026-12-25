@@ -1,25 +1,28 @@
 #!/bin/sh
-# HenryRouter CGI API (POSIX ash, OpenWrt native)
+# HenryRouter v2.0 CGI API — Lightweight, Fast, Modular OpenWrt Backend
 
 CONF_DIR="/etc/henryrouter"
 PASS_FILE="$CONF_DIR/password"
 TOKEN_DIR="/tmp/henryrouter_tokens"
 BLOCK_DOMAINS="$CONF_DIR/blocked_domains"
 BLOCK_IPS="$CONF_DIR/blocked_ips"
+ADBLOCK_CUSTOM="$CONF_DIR/adblock_custom.txt"
+ADBLOCK_DEFAULT="$CONF_DIR/adblock_default.txt"
 PARENTAL_FILE="$CONF_DIR/parental_rules"
 PAUSED_MACS="$CONF_DIR/paused_macs"
-DNSMASQ_BLOCK="/tmp/dnsmasq.d/henryrouter_block.conf"
 VPN_DIR="$CONF_DIR/vpn"
+VPN_PROFILES="$VPN_DIR/profiles"
+VPN_BYPASS="$CONF_DIR/vpn_bypass_macs"
+VPN_ONLY="$CONF_DIR/vpn_only_macs"
+WIFI_PROFILES="$CONF_DIR/wifi_profiles"
 
-mkdir -p "$CONF_DIR" "$TOKEN_DIR" "$VPN_DIR" /tmp/dnsmasq.d
+mkdir -p "$CONF_DIR" "$TOKEN_DIR" "$VPN_PROFILES" /tmp/dnsmasq.d
 
-# Read query action
 ACTION=$(printf '%s' "$QUERY_STRING" | sed -n 's/.*action=\([^&]*\).*/\1/p')
 
-# Read POST body if present
 BODY=""
 if [ "$REQUEST_METHOD" = "POST" ] && [ -n "$CONTENT_LENGTH" ] && [ "$CONTENT_LENGTH" -gt 0 ]; then
-  BODY=$(dd bs=1 count="$CONTENT_LENGTH" 2>/dev/null)
+  BODY=$(head -c "$CONTENT_LENGTH")
 fi
 
 json_header() {
@@ -41,30 +44,51 @@ check_auth() {
   [ -n "$tok" ] && [ -f "$TOKEN_DIR/$tok" ]
 }
 
-reload_blocker() {
-  : > "$DNSMASQ_BLOCK"
-  if [ -f "$BLOCK_DOMAINS" ]; then
-    while IFS= read -r d; do
-      [ -n "$d" ] && printf 'address=/%s/0.0.0.0\n' "$d" >> "$DNSMASQ_BLOCK"
-    done < "$BLOCK_DOMAINS"
+ensure_wwan_fw() {
+  if ! uci -q get firewall.@zone[1].network | grep -qw "wwan"; then
+    uci -q add_list firewall.@zone[1].network='wwan'
+    uci commit firewall
+    /etc/init.d/firewall reload >/dev/null 2>&1 || true
   fi
-  /etc/init.d/dnsmasq restart >/dev/null 2>&1 || /etc/init.d/dnsmasq reload >/dev/null 2>&1 || true
+}
 
-  if command -v nft >/dev/null 2>&1; then
-    nft delete table inet henryrouter >/dev/null 2>&1 || true
-    nft add table inet henryrouter 2>/dev/null || true
-    nft add chain inet henryrouter forward '{ type filter hook forward priority 0; policy accept; }' 2>/dev/null || true
-    if [ -f "$BLOCK_IPS" ]; then
-      while IFS= read -r ip; do
-        [ -n "$ip" ] && nft add rule inet henryrouter forward ip daddr "$ip" drop 2>/dev/null || true
-      done < "$BLOCK_IPS"
-    fi
-    if [ -f "$PAUSED_MACS" ]; then
-      while IFS= read -r mac; do
-        [ -n "$mac" ] && nft add rule inet henryrouter forward ether saddr "$mac" drop 2>/dev/null || true
-      done < "$PAUSED_MACS"
-    fi
+apply_wisp_uci() {
+  local ssid="$1" sec="$2" ident="$3" key="$4"
+  uci set network.wwan=interface
+  uci set network.wwan.proto='dhcp'
+  uci set wireless.wwan=wifi-iface
+  uci set wireless.wwan.device='radio0'
+  uci set wireless.wwan.mode='sta'
+  uci set wireless.wwan.network='wwan'
+  uci set wireless.wwan.ssid="$ssid"
+  uci -q delete wireless.wwan.key
+  uci -q delete wireless.wwan.eap_type
+  uci -q delete wireless.wwan.auth
+  uci -q delete wireless.wwan.identity
+  uci -q delete wireless.wwan.password
+
+  if [ "$sec" = "wpa2-eap" ]; then
+    uci set wireless.wwan.encryption='wpa2'
+    uci set wireless.wwan.eap_type='peap'
+    uci set wireless.wwan.auth='EAP-MSCHAPV2'
+    uci set wireless.wwan.identity="$ident"
+    uci set wireless.wwan.password="$key"
+  elif [ "$sec" != "none" ] && [ -n "$key" ]; then
+    uci set wireless.wwan.encryption='psk2'
+    uci set wireless.wwan.key="$key"
+  else
+    uci set wireless.wwan.encryption='none'
   fi
+  uci commit network
+  uci commit wireless
+  ensure_wwan_fw
+}
+
+save_wifi_profile() {
+  local ssid="$1" sec="$2" ident="$3" key="$4"
+  [ -z "$ssid" ] && return 0
+  [ -f "$WIFI_PROFILES" ] && grep -v "^${ssid}|" "$WIFI_PROFILES" > "$WIFI_PROFILES.tmp" && mv "$WIFI_PROFILES.tmp" "$WIFI_PROFILES"
+  printf '%s|%s|%s|%s\n' "$ssid" "$sec" "$ident" "$key" >> "$WIFI_PROFILES"
 }
 
 # --- Public action: login ---
@@ -85,7 +109,7 @@ if [ "$ACTION" = "login" ]; then
   exit 0
 fi
 
-# --- Require auth for everything else ---
+# --- Require auth ---
 if ! check_auth; then
   json_header "401 Unauthorized"
   printf '{"ok":false,"error":"Unauthorized"}\n'
@@ -94,39 +118,73 @@ fi
 
 case "$ACTION" in
   status)
+    version=$(cat "$CONF_DIR/version" 2>/dev/null || echo "v2.0.0")
     hostname=$(uci -q get system.@system[0].hostname || echo "router")
     mode=$(cat "$CONF_DIR/mode" 2>/dev/null || echo "router")
+    setup_done="false"; [ -f "$CONF_DIR/setup_done" ] && setup_done="true"
     wan_ip=$(ubus call network.interface.wan status 2>/dev/null | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null)
     [ -z "$wan_ip" ] && wan_ip=$(ubus call network.interface.wwan status 2>/dev/null | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null)
-    online="false"
-    [ -n "$wan_ip" ] && online="true"
+    online="false"; [ -n "$wan_ip" ] && online="true"
     uptime_s=$(awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0)
-    up_h=$((uptime_s / 3600))
-    up_m=$(((uptime_s % 3600) / 60))
+    up_h=$((uptime_s / 3600)); up_m=$(((uptime_s % 3600) / 60))
     mem_total=$(awk '/MemTotal/{print $2}' /proc/meminfo)
     mem_avail=$(awk '/MemAvailable/{print $2}' /proc/meminfo)
-    mem_pct=0
-    [ "${mem_total:-0}" -gt 0 ] && mem_pct=$(((mem_total - mem_avail) * 100 / mem_total))
+    mem_pct=0; [ "${mem_total:-0}" -gt 0 ] && mem_pct=$(((mem_total - mem_avail) * 100 / mem_total))
     client_count=$(wc -l < /tmp/dhcp.leases 2>/dev/null || echo 0)
+
     wifi_24_ssid=$(uci -q get wireless.default_radio0.ssid || echo "HenryRouter-Setup")
     wifi_24_enc=$(uci -q get wireless.default_radio0.encryption || echo "none")
+    wifi_24_hidden="false"; [ "$(uci -q get wireless.default_radio0.hidden)" = "1" ] && wifi_24_hidden="true"
+    wifi_24_disabled="false"; [ "$(uci -q get wireless.default_radio0.disabled)" = "1" ] && wifi_24_disabled="true"
+
     wifi_5_ssid=$(uci -q get wireless.default_radio1.ssid || echo "HenryRouter-5G")
-    wifi_5_enc=$(uci -q get wireless.default_radio1.encryption || echo "psk2")
+    wifi_5_enc=$(uci -q get wireless.default_radio1.encryption || echo "none")
+    wifi_5_hidden="false"; [ "$(uci -q get wireless.default_radio1.hidden)" = "1" ] && wifi_5_hidden="true"
+    wifi_5_disabled="false"; [ "$(uci -q get wireless.default_radio1.disabled)" = "1" ] && wifi_5_disabled="true"
+
     wisp_ssid=$(uci -q get wireless.wwan.ssid || echo "")
-    captive_helper="false"
-    [ -f "$CONF_DIR/captive_enabled" ] && captive_helper="true"
+    captive_helper="false"; [ -f "$CONF_DIR/captive_enabled" ] && captive_helper="true"
     vpn_active="false"
-    (ip link show wg0 >/dev/null 2>&1 || pidof openvpn >/dev/null 2>&1) && vpn_active="true"
-    bc_d=$(wc -l < "$BLOCK_DOMAINS" 2>/dev/null || echo 0)
-    bc_i=$(wc -l < "$BLOCK_IPS" 2>/dev/null || echo 0)
-    nas_mounted="false"
-    mount | grep -q "/mnt/usb" && nas_mounted="true"
+    (ip link show wg0 >/dev/null 2>&1 || ip link show tun0 >/dev/null 2>&1) && vpn_active="true"
+    vpn_profile=$(cat "$VPN_DIR/active_profile" 2>/dev/null || echo "")
+    vpn_routing=$(cat "$VPN_DIR/routing_mode" 2>/dev/null || echo "all")
+    adblock_on="false"; [ "$(cat "$CONF_DIR/adblock_enabled" 2>/dev/null || echo 1)" = "1" ] && adblock_on="true"
+    blocked_total=$(wc -l < /tmp/dnsmasq.d/henryrouter_block.conf 2>/dev/null || echo 0)
+    nas_mounted="false"; mount | grep -q "/mnt/usb" && nas_mounted="true"
+    led_mode=$(cat "$CONF_DIR/led_mode" 2>/dev/null || echo "auto")
+    switch_action=$(cat "$CONF_DIR/switch_action" 2>/dev/null || echo "vpn")
+
+    ar_en="false"; ar_freq="weekly"; ar_time="04:00"; ar_day="0"
+    if [ -f "$CONF_DIR/autoreboot" ]; then
+      IFS='|' read -r _e _f _t _d < "$CONF_DIR/autoreboot"
+      [ "$_e" = "1" ] && ar_en="true"
+      [ -n "$_f" ] && ar_freq="$_f"
+      [ -n "$_t" ] && ar_time="$_t"
+      [ -n "$_d" ] && ar_day="$_d"
+    fi
 
     json_header
-    printf '{"ok":true,"hostname":"%s","mode":"%s","wan_ip":"%s","online":%s,"uptime":"%dh %dm","mem_used_pct":%d,"client_count":%d,"wifi_24_ssid":"%s","wifi_24_enc":"%s","wifi_5_ssid":"%s","wifi_5_enc":"%s","wisp_ssid":"%s","captive_helper":%s,"vpn_active":%s,"blocked_count":%d,"nas_mounted":%s}\n' \
-      "$(json_escape "$hostname")" "$mode" "$(json_escape "$wan_ip")" "$online" "$up_h" "$up_m" "$mem_pct" "$client_count" \
-      "$(json_escape "$wifi_24_ssid")" "$wifi_24_enc" "$(json_escape "$wifi_5_ssid")" "$wifi_5_enc" \
-      "$(json_escape "$wisp_ssid")" "$captive_helper" "$vpn_active" "$((bc_d + bc_i))" "$nas_mounted"
+    printf '{"ok":true,"version":"%s","hostname":"%s","mode":"%s","setup_done":%s,"wan_ip":"%s","online":%s,"uptime":"%dh %dm","mem_used_pct":%d,"client_count":%d,"wifi_24_ssid":"%s","wifi_24_enc":"%s","wifi_24_hidden":%s,"wifi_24_disabled":%s,"wifi_5_ssid":"%s","wifi_5_enc":"%s","wifi_5_hidden":%s,"wifi_5_disabled":%s,"wisp_ssid":"%s","captive_helper":%s,"vpn_active":%s,"vpn_profile":"%s","vpn_routing":"%s","adblock_enabled":%s,"blocked_count":%d,"nas_mounted":%s,"led_mode":"%s","switch_action":"%s","autoreboot":{"enabled":%s,"freq":"%s","time":"%s","day":"%s"}}\n' \
+      "$(json_escape "$version")" "$(json_escape "$hostname")" "$mode" "$setup_done" "$(json_escape "$wan_ip")" "$online" \
+      "$up_h" "$up_m" "$mem_pct" "$client_count" \
+      "$(json_escape "$wifi_24_ssid")" "$wifi_24_enc" "$wifi_24_hidden" "$wifi_24_disabled" \
+      "$(json_escape "$wifi_5_ssid")" "$wifi_5_enc" "$wifi_5_hidden" "$wifi_5_disabled" \
+      "$(json_escape "$wisp_ssid")" "$captive_helper" "$vpn_active" "$(json_escape "$vpn_profile")" "$vpn_routing" \
+      "$adblock_on" "$blocked_total" "$nas_mounted" "$led_mode" "$switch_action" \
+      "$ar_en" "$ar_freq" "$ar_time" "$ar_day"
+    ;;
+
+  setup_complete)
+    touch "$CONF_DIR/setup_done"
+    /usr/bin/henryrouter-led sync >/dev/null 2>&1 &
+    json_header
+    printf '{"ok":true}\n'
+    ;;
+
+  setup_reset_wizard)
+    rm -f "$CONF_DIR/setup_done"
+    json_header
+    printf '{"ok":true}\n'
     ;;
 
   wifi_scan)
@@ -137,7 +195,7 @@ case "$ACTION" in
       /ESSID:/ { gsub(/.*ESSID: "|".*/, ""); ssid=$0 }
       /Signal:/ { sig=$2 }
       /Encryption:/ { gsub(/.*Encryption: /, ""); enc=$0; if (ssid != "" && ssid != "unknown") print ssid "\t" sig "\t" enc; ssid="" }
-    ' | head -n 20 | while IFS="$(printf '\t')" read -r ssid sig enc; do
+    ' | sort -t"$(printf '\t')" -k2 -nr | head -n 25 | while IFS="$(printf '\t')" read -r ssid sig enc; do
       [ "$first" -eq 0 ] && printf ','
       first=0
       printf '{"ssid":"%s","signal":"%s","encryption":"%s"}' "$(json_escape "$ssid")" "$(json_escape "$sig")" "$(json_escape "$enc")"
@@ -149,34 +207,14 @@ case "$ACTION" in
     mode=$(get_field mode)
     if [ "$mode" = "wisp" ]; then
       ssid=$(get_field ssid)
+      sec=$(get_field security); [ -z "$sec" ] && sec="psk2"
+      ident=$(get_field identity)
       key=$(get_field key)
       captive=$(get_field captive_helper)
+      [ "$sec" = "psk2" ] && [ -z "$key" ] && sec="none"
       echo "wisp" > "$CONF_DIR/mode"
-      uci set network.wwan=interface
-      uci set network.wwan.proto='dhcp'
-      uci set wireless.wwan=wifi-iface
-      uci set wireless.wwan.device='radio0'
-      uci set wireless.wwan.mode='sta'
-      uci set wireless.wwan.network='wwan'
-      uci set wireless.wwan.ssid="$ssid"
-      if [ -n "$key" ]; then
-        uci set wireless.wwan.encryption='psk2'
-        uci set wireless.wwan.key="$key"
-      else
-        uci set wireless.wwan.encryption='none'
-        uci -q delete wireless.wwan.key
-      fi
-      uci commit network
-      uci commit wireless
-      # Save network to wifi_profiles for auto-connect & Saved WiFi list
-      PROFILES="$CONF_DIR/wifi_profiles"
-      psec="none"; [ -n "$key" ] && psec="psk2"
-      [ -f "$PROFILES" ] && grep -v "^${ssid}|" "$PROFILES" > "$PROFILES.tmp" && mv "$PROFILES.tmp" "$PROFILES"
-      printf '%s|%s|%s|%s\n' "$ssid" "$psec" "" "$key" >> "$PROFILES"
-      # Ensure wwan is in the firewall wan zone for NAT/masquerading & forwarding
-      uci -q add_list firewall.@zone[1].network='wwan' 2>/dev/null || true
-      uci commit firewall
-      /etc/init.d/firewall reload >/dev/null 2>&1 || true
+      apply_wisp_uci "$ssid" "$sec" "$ident" "$key"
+      save_wifi_profile "$ssid" "$sec" "$ident" "$key"
       if [ "$captive" = "true" ]; then
         touch "$CONF_DIR/captive_enabled"
         /usr/bin/henryrouter-captive enable >/dev/null 2>&1 || true
@@ -184,51 +222,64 @@ case "$ACTION" in
         rm -f "$CONF_DIR/captive_enabled"
         /usr/bin/henryrouter-captive disable >/dev/null 2>&1 || true
       fi
-      wifi reload >/dev/null 2>&1 &
+      (wifi reload; sleep 5; /usr/bin/henryrouter-led sync) >/dev/null 2>&1 &
     else
       echo "router" > "$CONF_DIR/mode"
       uci -q delete wireless.wwan
       uci commit wireless
       /usr/bin/henryrouter-captive disable >/dev/null 2>&1 || true
-      wifi reload >/dev/null 2>&1 &
+      (wifi reload; sleep 3; /usr/bin/henryrouter-led sync) >/dev/null 2>&1 &
     fi
     json_header
     printf '{"ok":true}\n'
     ;;
 
   wifi_profiles_list)
-    PROFILES="$CONF_DIR/wifi_profiles"
     json_header
     printf '{"ok":true,"profiles":['
     first=1
-    if [ -f "$PROFILES" ]; then
+    if [ -f "$WIFI_PROFILES" ]; then
       while IFS='|' read -r ssid sec ident key; do
         [ -z "$ssid" ] && continue
         [ "$first" -eq 0 ] && printf ','
         first=0
         printf '{"ssid":"%s","security":"%s","identity":"%s","password":"%s"}' \
           "$(json_escape "$ssid")" "$(json_escape "$sec")" "$(json_escape "$ident")" "$(json_escape "$key")"
-      done < "$PROFILES"
+      done < "$WIFI_PROFILES"
     fi
     printf ']}\n'
     ;;
 
   wifi_profiles_save)
-    PROFILES="$CONF_DIR/wifi_profiles"
     ssid=$(get_field ssid)
     sec=$(get_field security); [ -z "$sec" ] && sec="psk2"
     ident=$(get_field identity)
     key=$(get_field password)
-    [ -f "$PROFILES" ] && grep -v "^${ssid}|" "$PROFILES" > "$PROFILES.tmp" && mv "$PROFILES.tmp" "$PROFILES"
-    printf '%s|%s|%s|%s\n' "$ssid" "$sec" "$ident" "$key" >> "$PROFILES"
+    save_wifi_profile "$ssid" "$sec" "$ident" "$key"
+    json_header
+    printf '{"ok":true}\n'
+    ;;
+
+  wifi_profiles_connect)
+    ssid=$(get_field ssid)
+    if [ -f "$WIFI_PROFILES" ]; then
+      line=$(grep -F "^" /dev/null 2>/dev/null; grep "^${ssid}|" "$WIFI_PROFILES" | head -n 1)
+      if [ -n "$line" ]; then
+        IFS='|' read -r s sec ident key <<EOF
+$line
+EOF
+        echo "wisp" > "$CONF_DIR/mode"
+        apply_wisp_uci "$s" "$sec" "$ident" "$key"
+        (wifi reload; sleep 5; /usr/bin/henryrouter-led sync) >/dev/null 2>&1 &
+      fi
+    fi
     json_header
     printf '{"ok":true}\n'
     ;;
 
   wifi_profiles_delete)
-    PROFILES="$CONF_DIR/wifi_profiles"
     ssid=$(get_field ssid)
-    [ -f "$PROFILES" ] && grep -v "^${ssid}|" "$PROFILES" > "$PROFILES.tmp" && mv "$PROFILES.tmp" "$PROFILES"
+    [ -f "$WIFI_PROFILES" ] && grep -v "^${ssid}|" "$WIFI_PROFILES" > "$WIFI_PROFILES.tmp" && mv "$WIFI_PROFILES.tmp" "$WIFI_PROFILES"
     json_header
     printf '{"ok":true}\n'
     ;;
@@ -244,38 +295,31 @@ case "$ACTION" in
     ;;
 
   set_wifi)
-    s24=$(get_field ssid_24)
-    k24=$(get_field key_24)
-    h24=$(get_field hidden_24)
-    s5=$(get_field ssid_5)
-    k5=$(get_field key_5)
-    h5=$(get_field hidden_5)
+    s24=$(get_field ssid_24); k24=$(get_field key_24); h24=$(get_field hidden_24); d24=$(get_field disabled_24)
+    s5=$(get_field ssid_5); k5=$(get_field key_5); h5=$(get_field hidden_5); d5=$(get_field disabled_5)
     if [ -n "$s24" ]; then
       uci set wireless.default_radio0.ssid="$s24"
       if [ -n "$k24" ]; then
         uci set wireless.default_radio0.encryption='psk2'
         uci set wireless.default_radio0.key="$k24"
-      else
+      elif [ "$(get_field open_24)" = "true" ]; then
         uci set wireless.default_radio0.encryption='none'
         uci -q delete wireless.default_radio0.key
       fi
-      if [ "$h24" = "true" ]; then
-        uci set wireless.default_radio0.hidden='1'
-      else
-        uci -q delete wireless.default_radio0.hidden
-      fi
+      [ "$h24" = "true" ] && uci set wireless.default_radio0.hidden='1' || uci -q delete wireless.default_radio0.hidden
+      [ "$d24" = "true" ] && uci set wireless.default_radio0.disabled='1' || uci set wireless.default_radio0.disabled='0'
     fi
-    if [ -n "$s5" ]; then
+    if [ -n "$s5" ] && uci -q get wireless.default_radio1 >/dev/null 2>&1; then
       uci set wireless.default_radio1.ssid="$s5"
       if [ -n "$k5" ]; then
         uci set wireless.default_radio1.encryption='psk2'
         uci set wireless.default_radio1.key="$k5"
+      elif [ "$(get_field open_5)" = "true" ]; then
+        uci set wireless.default_radio1.encryption='none'
+        uci -q delete wireless.default_radio1.key
       fi
-      if [ "$h5" = "true" ]; then
-        uci set wireless.default_radio1.hidden='1'
-      else
-        uci -q delete wireless.default_radio1.hidden
-      fi
+      [ "$h5" = "true" ] && uci set wireless.default_radio1.hidden='1' || uci -q delete wireless.default_radio1.hidden
+      [ "$d5" = "true" ] && uci set wireless.default_radio1.disabled='1' || uci set wireless.default_radio1.disabled='0'
     fi
     uci commit wireless
     wifi reload >/dev/null 2>&1 &
@@ -285,44 +329,83 @@ case "$ACTION" in
 
   vpn_status)
     cr="false"; sr="false"
-    pidof openvpn >/dev/null 2>&1 && cr="true"
-    ip link show wg0 >/dev/null 2>&1 && cr="true"
+    (ip link show wg0 >/dev/null 2>&1 || ip link show tun0 >/dev/null 2>&1) && cr="true"
     ip link show wg_srv >/dev/null 2>&1 && sr="true"
     proto=$(cat "$VPN_DIR/proto" 2>/dev/null || echo "wireguard")
+    active=$(cat "$VPN_DIR/active_profile" 2>/dev/null || echo "")
+    routing=$(cat "$VPN_DIR/routing_mode" 2>/dev/null || echo "all")
     pub=$(cat "$VPN_DIR/server.pub" 2>/dev/null || echo "")
     port=$(cat "$VPN_DIR/server.port" 2>/dev/null || echo "51820")
     subnet=$(cat "$VPN_DIR/server.subnet" 2>/dev/null || echo "10.66.66.1/24")
+
     json_header
-    printf '{"ok":true,"client_running":%s,"server_running":%s,"client_proto":"%s","server_pubkey":"%s","server_port":"%s","server_subnet":"%s"}\n' \
-      "$cr" "$sr" "$proto" "$(json_escape "$pub")" "$port" "$subnet"
+    printf '{"ok":true,"client_running":%s,"server_running":%s,"client_proto":"%s","active_profile":"%s","routing_mode":"%s","server_pubkey":"%s","server_port":"%s","server_subnet":"%s","profiles":[' \
+      "$cr" "$sr" "$proto" "$(json_escape "$active")" "$routing" "$(json_escape "$pub")" "$port" "$subnet"
+    first=1
+    for f in "$VPN_PROFILES"/*.conf "$VPN_PROFILES"/*.ovpn; do
+      [ -f "$f" ] || continue
+      base=$(basename "$f")
+      name="${base%.*}"
+      ext="${base##*.}"
+      p="wireguard"; [ "$ext" = "ovpn" ] && p="openvpn"
+      [ "$first" -eq 0 ] && printf ','
+      first=0
+      printf '{"name":"%s","proto":"%s"}' "$(json_escape "$name")" "$p"
+    done
+    printf ']}\n'
     ;;
 
-  vpn_import)
+  vpn_profile_save)
+    raw_name=$(get_field name)
+    name=$(printf '%s' "$raw_name" | tr -cd 'A-Za-z0-9_-')
+    [ -z "$name" ] && name="vpn_$(date +%s)"
     proto=$(get_field proto)
     cfg=$(get_field config)
-    printf '%s' "$proto" > "$VPN_DIR/proto"
-    if [ "$proto" = "openvpn" ]; then
-      printf '%s\n' "$cfg" > "$VPN_DIR/client.ovpn"
-      killall openvpn >/dev/null 2>&1 || true
-      openvpn --config "$VPN_DIR/client.ovpn" --daemon >/dev/null 2>&1 || true
-    else
-      printf '%s\n' "$cfg" > "$VPN_DIR/wg0.conf"
-      # Native OpenWrt WireGuard bring-up (no wg-quick required)
-      ip link del wg0 >/dev/null 2>&1 || true
-      wg_addr=$(awk -F'=' '/^Address[[:space:]]*=/{gsub(/ /,"",$2); print $2; exit}' "$VPN_DIR/wg0.conf")
-      grep -viE '^(Address|DNS|MTU|Table|PreUp|PostUp|PreDown|PostDown)[[:space:]]*=' "$VPN_DIR/wg0.conf" > "$VPN_DIR/wg0.stripped.conf"
-      ip link add wg0 type wireguard 2>/dev/null || true
-      [ -n "$wg_addr" ] && ip addr add "$wg_addr" dev wg0 2>/dev/null || true
-      wg setconf wg0 "$VPN_DIR/wg0.stripped.conf" 2>/dev/null || true
-      ip link set wg0 up 2>/dev/null || true
+    autostart=$(get_field start)
+    ext="conf"; [ "$proto" = "openvpn" ] && ext="ovpn"
+    rm -f "$VPN_PROFILES/${name}.conf" "$VPN_PROFILES/${name}.ovpn"
+    printf '%s\n' "$cfg" > "$VPN_PROFILES/${name}.${ext}"
+    if [ "$autostart" = "true" ]; then
+      if ! /usr/bin/henryrouter-vpn start "$name"; then
+        json_header "500 Internal Server Error"
+        printf '{"ok":false,"error":"Saved profile, but failed to start VPN tunnel. Check config format."}\n'
+        exit 0
+      fi
     fi
+    json_header
+    printf '{"ok":true,"name":"%s"}\n' "$name"
+    ;;
+
+  vpn_profile_start)
+    name=$(get_field name | tr -cd 'A-Za-z0-9_-')
+    if /usr/bin/henryrouter-vpn start "$name"; then
+      json_header
+      printf '{"ok":true}\n'
+    else
+      json_header "500 Internal Server Error"
+      printf '{"ok":false,"error":"Failed to start VPN profile"}\n'
+    fi
+    ;;
+
+  vpn_profile_delete)
+    name=$(get_field name | tr -cd 'A-Za-z0-9_-')
+    [ "$(cat "$VPN_DIR/active_profile" 2>/dev/null)" = "$name" ] && /usr/bin/henryrouter-vpn stop
+    rm -f "$VPN_PROFILES/${name}.conf" "$VPN_PROFILES/${name}.ovpn"
     json_header
     printf '{"ok":true}\n'
     ;;
 
   vpn_stop)
-    killall openvpn >/dev/null 2>&1 || true
-    ip link del wg0 >/dev/null 2>&1 || true
+    /usr/bin/henryrouter-vpn stop
+    json_header
+    printf '{"ok":true}\n'
+    ;;
+
+  vpn_routing_mode)
+    rmode=$(get_field mode)
+    [ "$rmode" = "selected" ] || rmode="all"
+    echo "$rmode" > "$VPN_DIR/routing_mode"
+    /usr/bin/henryrouter-vpn policy >/dev/null 2>&1 || true
     json_header
     printf '{"ok":true}\n'
     ;;
@@ -336,6 +419,7 @@ case "$ACTION" in
       wg genkey | tee "$VPN_DIR/server.key" | wg pubkey > "$VPN_DIR/server.pub"
     fi
     if command -v wg >/dev/null 2>&1 && [ -f "$VPN_DIR/server.key" ]; then
+      ip link del wg_srv 2>/dev/null || true
       ip link add wg_srv type wireguard 2>/dev/null || true
       ip addr replace "$subnet" dev wg_srv 2>/dev/null || true
       wg set wg_srv private-key "$VPN_DIR/server.key" listen-port "$port" 2>/dev/null || true
@@ -352,8 +436,14 @@ case "$ACTION" in
     ;;
 
   blocker_list)
+    adblock_on="false"; [ "$(cat "$CONF_DIR/adblock_enabled" 2>/dev/null || echo 1)" = "1" ] && adblock_on="true"
+    hijack_on="false"; [ "$(cat "$CONF_DIR/dns_hijack" 2>/dev/null || echo 1)" = "1" ] && hijack_on="true"
+    def_cnt=$(grep -cvE '^[[:space:]]*(#|$)' "$ADBLOCK_DEFAULT" 2>/dev/null || echo 0)
+    cust_cnt=$(grep -cvE '^[[:space:]]*(#|$)' "$ADBLOCK_CUSTOM" 2>/dev/null || echo 0)
+    tot_cnt=$(wc -l < /tmp/dnsmasq.d/henryrouter_block.conf 2>/dev/null || echo 0)
     json_header
-    printf '{"ok":true,"enabled":true,"rules":['
+    printf '{"ok":true,"adblock_enabled":%s,"dns_hijack":%s,"default_count":%d,"custom_count":%d,"total_active":%d,"rules":[' \
+      "$adblock_on" "$hijack_on" "$def_cnt" "$cust_cnt" "$tot_cnt"
     first=1
     if [ -f "$BLOCK_DOMAINS" ]; then
       while IFS= read -r d; do
@@ -374,6 +464,31 @@ case "$ACTION" in
     printf ']}\n'
     ;;
 
+  blocker_settings)
+    ab=$(get_field adblock_enabled)
+    hj=$(get_field dns_hijack)
+    [ "$ab" = "true" ] && echo "1" > "$CONF_DIR/adblock_enabled" || echo "0" > "$CONF_DIR/adblock_enabled"
+    [ "$hj" = "true" ] && echo "1" > "$CONF_DIR/dns_hijack" || echo "0" > "$CONF_DIR/dns_hijack"
+    /usr/bin/henryrouter-blocker >/dev/null 2>&1 || true
+    json_header
+    printf '{"ok":true}\n'
+    ;;
+
+  blocker_upload_custom)
+    content=$(get_field content)
+    printf '%s\n' "$content" > "$ADBLOCK_CUSTOM"
+    /usr/bin/henryrouter-blocker >/dev/null 2>&1 || true
+    json_header
+    printf '{"ok":true}\n'
+    ;;
+
+  blocker_clear_custom)
+    rm -f "$ADBLOCK_CUSTOM"
+    /usr/bin/henryrouter-blocker >/dev/null 2>&1 || true
+    json_header
+    printf '{"ok":true}\n'
+    ;;
+
   blocker_add)
     t=$(get_field target | sed 's|^https\?://||; s|/.*$||' | tr 'A-Z' 'a-z')
     ty=$(get_field type)
@@ -382,7 +497,7 @@ case "$ACTION" in
     else
       grep -qxF "$t" "$BLOCK_DOMAINS" 2>/dev/null || printf '%s\n' "$t" >> "$BLOCK_DOMAINS"
     fi
-    reload_blocker
+    /usr/bin/henryrouter-blocker >/dev/null 2>&1 || true
     json_header
     printf '{"ok":true}\n'
     ;;
@@ -392,30 +507,30 @@ case "$ACTION" in
     ty=$(get_field type)
     f="$BLOCK_DOMAINS"; [ "$ty" = "ip" ] && f="$BLOCK_IPS"
     if [ -f "$f" ]; then
-      grep -vxF "$t" "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+      grep -vxF "$t" "$f" > "$f.tmp" 2>/dev/null || true
+      mv "$f.tmp" "$f"
     fi
-    reload_blocker
+    /usr/bin/henryrouter-blocker >/dev/null 2>&1 || true
     json_header
     printf '{"ok":true}\n'
     ;;
 
   nas_status)
-    dev=$(ls /dev/sd*1 2>/dev/null | head -n 1)
-    mounted="false"
-    mount | grep -q "/mnt/usb" && mounted="true"
+    dev=$(ls /dev/sd*[0-9] 2>/dev/null | head -n 1)
+    mounted="false"; mount | grep -q "/mnt/usb" && mounted="true"
+    usage=""
+    [ "$mounted" = "true" ] && usage=$(df -h /mnt/usb 2>/dev/null | awk 'NR==2{print $3 " / " $2 " (" $5 ")"}')
     share=$(uci -q get ksmbd.@share[0].name || echo "share")
-    guest="true"
-    [ "$(uci -q get ksmbd.@share[0].guest_ok)" = "no" ] && guest="false"
-    enabled="false"
-    pidof ksmbd.mountd >/dev/null 2>&1 && enabled="true"
+    guest="true"; [ "$(uci -q get ksmbd.@share[0].guest_ok)" = "no" ] && guest="false"
+    enabled="false"; pidof ksmbd.mountd >/dev/null 2>&1 && enabled="true"
     json_header
-    printf '{"ok":true,"device":"%s","mounted":%s,"share_name":"%s","mount_path":"/mnt/usb","guest":%s,"enabled":%s}\n' \
-      "$(json_escape "$dev")" "$mounted" "$(json_escape "$share")" "$guest" "$enabled"
+    printf '{"ok":true,"device":"%s","mounted":%s,"usage":"%s","share_name":"%s","mount_path":"/mnt/usb","guest":%s,"enabled":%s}\n' \
+      "$(json_escape "$dev")" "$mounted" "$(json_escape "$usage")" "$(json_escape "$share")" "$guest" "$enabled"
     ;;
 
   nas_mount)
     mkdir -p /mnt/usb
-    dev=$(ls /dev/sd*1 2>/dev/null | head -n 1)
+    dev=$(ls /dev/sd*[0-9] 2>/dev/null | head -n 1)
     [ -n "$dev" ] && mount "$dev" /mnt/usb >/dev/null 2>&1 || true
     json_header
     printf '{"ok":true}\n'
@@ -444,18 +559,23 @@ case "$ACTION" in
     ;;
 
   devices_list)
+    rmode=$(cat "$VPN_DIR/routing_mode" 2>/dev/null || echo "all")
     json_header
-    printf '{"ok":true,"clients":['
+    printf '{"ok":true,"vpn_routing":"%s","clients":[' "$rmode"
     first=1
     if [ -f /tmp/dhcp.leases ]; then
       while read -r ts mac ip host cid; do
         [ -z "$mac" ] && continue
-        blocked="false"
-        grep -iqF "$mac" "$PAUSED_MACS" 2>/dev/null && blocked="true"
+        blocked="false"; grep -iqF "$mac" "$PAUSED_MACS" 2>/dev/null && blocked="true"
+        if [ "$rmode" = "selected" ]; then
+          vpn_on="false"; grep -iqF "$mac" "$VPN_ONLY" 2>/dev/null && vpn_on="true"
+        else
+          vpn_on="true"; grep -iqF "$mac" "$VPN_BYPASS" 2>/dev/null && vpn_on="false"
+        fi
         [ "$first" -eq 0 ] && printf ','
         first=0
-        printf '{"mac":"%s","ip":"%s","hostname":"%s","blocked":%s}' \
-          "$(json_escape "$mac")" "$(json_escape "$ip")" "$(json_escape "$host")" "$blocked"
+        printf '{"mac":"%s","ip":"%s","hostname":"%s","blocked":%s,"vpn":%s}' \
+          "$(json_escape "$mac")" "$(json_escape "$ip")" "$(json_escape "$host")" "$blocked" "$vpn_on"
       done < /tmp/dhcp.leases
     fi
     printf ']}\n'
@@ -467,9 +587,34 @@ case "$ACTION" in
     if [ "$block" = "true" ]; then
       grep -iqF "$mac" "$PAUSED_MACS" 2>/dev/null || printf '%s\n' "$mac" >> "$PAUSED_MACS"
     else
-      [ -f "$PAUSED_MACS" ] && grep -ivF "$mac" "$PAUSED_MACS" > "$PAUSED_MACS.tmp" && mv "$PAUSED_MACS.tmp" "$PAUSED_MACS"
+      [ -f "$PAUSED_MACS" ] && grep -ivF "$mac" "$PAUSED_MACS" > "$PAUSED_MACS.tmp" 2>/dev/null || true
+      [ -f "$PAUSED_MACS.tmp" ] && mv "$PAUSED_MACS.tmp" "$PAUSED_MACS"
     fi
-    reload_blocker
+    /usr/bin/henryrouter-blocker >/dev/null 2>&1 || true
+    json_header
+    printf '{"ok":true}\n'
+    ;;
+
+  device_vpn_toggle)
+    mac=$(get_field mac)
+    vpn_on=$(get_field vpn)
+    rmode=$(cat "$VPN_DIR/routing_mode" 2>/dev/null || echo "all")
+    if [ "$rmode" = "selected" ]; then
+      if [ "$vpn_on" = "true" ]; then
+        grep -iqF "$mac" "$VPN_ONLY" 2>/dev/null || printf '%s\n' "$mac" >> "$VPN_ONLY"
+      else
+        [ -f "$VPN_ONLY" ] && grep -ivF "$mac" "$VPN_ONLY" > "$VPN_ONLY.tmp" 2>/dev/null || true
+        [ -f "$VPN_ONLY.tmp" ] && mv "$VPN_ONLY.tmp" "$VPN_ONLY"
+      fi
+    else
+      if [ "$vpn_on" = "true" ]; then
+        [ -f "$VPN_BYPASS" ] && grep -ivF "$mac" "$VPN_BYPASS" > "$VPN_BYPASS.tmp" 2>/dev/null || true
+        [ -f "$VPN_BYPASS.tmp" ] && mv "$VPN_BYPASS.tmp" "$VPN_BYPASS"
+      else
+        grep -iqF "$mac" "$VPN_BYPASS" 2>/dev/null || printf '%s\n' "$mac" >> "$VPN_BYPASS"
+      fi
+    fi
+    /usr/bin/henryrouter-vpn policy >/dev/null 2>&1 || true
     json_header
     printf '{"ok":true}\n'
     ;;
@@ -491,7 +636,8 @@ case "$ACTION" in
 
   parental_add)
     mac=$(get_field mac); start=$(get_field start); end=$(get_field end)
-    [ -f "$PARENTAL_FILE" ] && grep -iv "^${mac}|" "$PARENTAL_FILE" > "$PARENTAL_FILE.tmp" && mv "$PARENTAL_FILE.tmp" "$PARENTAL_FILE"
+    [ -f "$PARENTAL_FILE" ] && grep -iv "^${mac}|" "$PARENTAL_FILE" > "$PARENTAL_FILE.tmp" 2>/dev/null || true
+    [ -f "$PARENTAL_FILE.tmp" ] && mv "$PARENTAL_FILE.tmp" "$PARENTAL_FILE"
     printf '%s|%s|%s\n' "$mac" "$start" "$end" >> "$PARENTAL_FILE"
     /usr/bin/henryrouter-parental >/dev/null 2>&1 || true
     json_header
@@ -500,8 +646,34 @@ case "$ACTION" in
 
   parental_remove)
     mac=$(get_field mac)
-    [ -f "$PARENTAL_FILE" ] && grep -iv "^${mac}|" "$PARENTAL_FILE" > "$PARENTAL_FILE.tmp" && mv "$PARENTAL_FILE.tmp" "$PARENTAL_FILE"
+    [ -f "$PARENTAL_FILE" ] && grep -iv "^${mac}|" "$PARENTAL_FILE" > "$PARENTAL_FILE.tmp" 2>/dev/null || true
+    [ -f "$PARENTAL_FILE.tmp" ] && mv "$PARENTAL_FILE.tmp" "$PARENTAL_FILE"
     /usr/bin/henryrouter-parental >/dev/null 2>&1 || true
+    json_header
+    printf '{"ok":true}\n'
+    ;;
+
+  hardware_settings)
+    led=$(get_field led_mode)
+    sw=$(get_field switch_action)
+    [ -n "$sw" ] && echo "$sw" > "$CONF_DIR/switch_action"
+    if [ "$led" = "off" ]; then
+      /usr/bin/henryrouter-led off
+    elif [ "$led" = "auto" ]; then
+      /usr/bin/henryrouter-led auto
+    fi
+    json_header
+    printf '{"ok":true}\n'
+    ;;
+
+  autoreboot_save)
+    en=$(get_field enabled)
+    freq=$(get_field freq); [ -z "$freq" ] && freq="weekly"
+    tm=$(get_field time); [ -z "$tm" ] && tm="04:00"
+    day=$(get_field day); [ -z "$day" ] && day="0"
+    ev=0; [ "$en" = "true" ] && ev=1
+    printf '%s|%s|%s|%s\n' "$ev" "$freq" "$tm" "$day" > "$CONF_DIR/autoreboot"
+    /usr/bin/henryrouter-cron >/dev/null 2>&1 || true
     json_header
     printf '{"ok":true}\n'
     ;;
@@ -521,6 +693,7 @@ case "$ACTION" in
       printf '{"ok":false,"error":"Missing release URL"}\n'
       exit 0
     fi
+    rm -f /tmp/henryrouter.bin
     if ! curl -fL -sS -m 120 "$url" -o /tmp/henryrouter.bin; then
       json_header "500 Internal Server Error"
       printf '{"ok":false,"error":"Failed to download firmware from GitHub"}\n'

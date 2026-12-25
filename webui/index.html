@@ -5,17 +5,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#0b57d0" />
   <title>HenryRouter</title>
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/styles.css?v=2.0.0" />
 </head>
 <body>
   <!-- Login View -->
   <div id="login-view" class="login-backdrop">
     <div class="login-card">
       <div class="brand-mark large">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a13.5 13.5 0 0 0-9.54 3.96l1.41 1.41a11.5 11.5 0 0 1 16.26 0l1.41-1.41A13.5 13.5 0 0 0 12 3zm0 5a8.5 8.5 0 0 0-6.01 2.49l1.41 1.41a6.5 6.5 0 0 1 9.2 0l1.41-1.41A8.5 8.5 0 0 0 12 8zm0 5a3.5 3.5 0 0 0-2.47 1.03L12 16.5l2.47-2.47A3.5 3.5 0 0 0 12 13zm-7 5v3h14v-3H5zm2 1h2v1H7v-1zm10 0h-2v1h2v-1z"/></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4.5C7.3 4.5 3.1 6.4 0 9.4l2 2c2.6-2.5 6.1-4 10-4s7.4 1.5 10 4l2-2C20.9 6.4 16.7 4.5 12 4.5zm0 5c-3.1 0-5.9 1.2-8 3.2l2 2c1.6-1.5 3.7-2.4 6-2.4s4.4.9 6 2.4l2-2c-2.1-2-4.9-3.2-8-3.2zm0 5c-1.5 0-2.9.6-4 1.6l4 4 4-4c-1.1-1-2.5-1.6-4-1.6z"/></svg>
       </div>
       <h1>HenryRouter</h1>
-      <p class="subtitle">Cudy TR1200 · <code>router.local</code></p>
+      <p class="subtitle"><code>router.local</code></p>
       <form id="login-form" autocomplete="on">
         <label class="m3-field">
           <span>Username</span>
@@ -26,34 +26,60 @@
           <input type="password" id="login-pass" placeholder="Default: admin" required autocomplete="current-password" />
         </label>
         <div id="login-error" class="form-error" hidden></div>
-        <button type="submit" class="btn btn-filled btn-full ripple">Sign in</button>
+        <button type="submit" class="btn btn-filled btn-full">Sign in</button>
       </form>
-      <p class="hint">First-boot setup WiFi: <strong>HenryRouter-Setup</strong> (open)</p>
+      <p class="hint">First-boot setup WiFi: <strong>HenryRouter-Setup</strong></p>
+    </div>
+  </div>
+
+  <!-- First-Time Setup Wizard -->
+  <div id="wizard-view" class="wizard-backdrop" hidden>
+    <div class="wizard-card">
+      <div class="wizard-top">
+        <div class="brand-mark">
+          <svg viewBox="0 0 24 24"><path d="M12 4.5C7.3 4.5 3.1 6.4 0 9.4l2 2c2.6-2.5 6.1-4 10-4s7.4 1.5 10 4l2-2C20.9 6.4 16.7 4.5 12 4.5zm0 5c-3.1 0-5.9 1.2-8 3.2l2 2c1.6-1.5 3.7-2.4 6-2.4s4.4.9 6 2.4l2-2c-2.1-2-4.9-3.2-8-3.2zm0 5c-1.5 0-2.9.6-4 1.6l4 4 4-4c-1.1-1-2.5-1.6-4-1.6z"/></svg>
+        </div>
+        <div>
+          <h2 id="wiz-title">Welcome to HenryRouter</h2>
+          <p id="wiz-sub" class="subtitle-sm">Quick first-time setup</p>
+        </div>
+        <span id="wiz-step-badge" class="chip chip-neutral">Step 1 of 4</span>
+      </div>
+      <div class="wizard-progress"><div id="wiz-bar" class="wizard-bar"></div></div>
+      <div id="wiz-body" class="wizard-body"></div>
+      <div class="wizard-actions">
+        <button id="wiz-back" class="btn btn-text">Back</button>
+        <div style="display:flex;gap:10px">
+          <button id="wiz-skip" class="btn btn-outlined">Skip Setup</button>
+          <button id="wiz-next" class="btn btn-filled">Continue</button>
+        </div>
+      </div>
     </div>
   </div>
 
   <!-- Main App Shell -->
   <div id="app-shell" class="app-shell" hidden>
+    <div id="scrim" class="scrim" hidden></div>
     <aside class="nav-rail" aria-label="Main navigation">
       <div class="rail-header">
         <div class="brand-mark">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a13.5 13.5 0 0 0-9.54 3.96l1.41 1.41a11.5 11.5 0 0 1 16.26 0l1.41-1.41A13.5 13.5 0 0 0 12 3zm0 5a8.5 8.5 0 0 0-6.01 2.49l1.41 1.41a6.5 6.5 0 0 1 9.2 0l1.41-1.41A8.5 8.5 0 0 0 12 8zm0 5a3.5 3.5 0 0 0-2.47 1.03L12 16.5l2.47-2.47A3.5 3.5 0 0 0 12 13zm-7 5v3h14v-3H5z"/></svg>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4.5C7.3 4.5 3.1 6.4 0 9.4l2 2c2.6-2.5 6.1-4 10-4s7.4 1.5 10 4l2-2C20.9 6.4 16.7 4.5 12 4.5zm0 5c-3.1 0-5.9 1.2-8 3.2l2 2c1.6-1.5 3.7-2.4 6-2.4s4.4.9 6 2.4l2-2c-2.1-2-4.9-3.2-8-3.2zm0 5c-1.5 0-2.9.6-4 1.6l4 4 4-4c-1.1-1-2.5-1.6-4-1.6z"/></svg>
         </div>
         <div class="rail-title">
           <strong>HenryRouter</strong>
-          <span>TR1200 AC1200</span>
+          <span id="rail-ver">v2.0.0</span>
         </div>
       </div>
 
       <nav id="nav-links" class="nav-links"></nav>
 
       <div class="rail-footer">
-        <button id="theme-toggle" class="btn btn-text" title="Toggle theme">
+        <button id="theme-toggle" class="nav-item" title="Toggle theme">
           <span class="nav-icon" id="theme-icon"></span>
-          <span>Theme</span>
+          <span id="theme-label">Dark mode</span>
         </button>
-        <button id="logout-btn" class="btn btn-text" title="Sign out">
-          <span class="nav-icon">⎋</span>
+        <button id="logout-btn" class="nav-item" title="Sign out">
+          <span class="nav-icon" id="logout-icon"></span>
           <span>Sign out</span>
         </button>
       </div>
@@ -61,14 +87,14 @@
 
     <div class="main-area">
       <header class="top-app-bar">
-        <button id="menu-btn" class="icon-btn mobile-only" aria-label="Toggle menu">☰</button>
+        <button id="menu-btn" class="icon-btn mobile-only" aria-label="Toggle menu"></button>
         <div>
           <h2 id="page-title">Dashboard</h2>
-          <p id="page-subtitle" class="subtitle-sm">System overview &amp; quick status</p>
+          <p id="page-subtitle" class="subtitle-sm">System overview &amp; live status</p>
         </div>
         <div class="top-bar-actions">
-          <span id="status-chip" class="chip chip-online">● Online</span>
-          <button id="refresh-btn" class="icon-btn" title="Refresh" aria-label="Refresh">↻</button>
+          <span id="status-chip" class="chip chip-online"><span class="dot"></span> Online</span>
+          <button id="refresh-btn" class="icon-btn" title="Refresh" aria-label="Refresh"></button>
         </div>
       </header>
 
@@ -79,6 +105,6 @@
   <!-- Toast Snackbar -->
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="/app.js"></script>
+  <script src="/app.js?v=2.0.0"></script>
 </body>
 </html>
