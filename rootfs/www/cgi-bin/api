@@ -48,7 +48,7 @@ reload_blocker() {
       [ -n "$d" ] && printf 'address=/%s/0.0.0.0\n' "$d" >> "$DNSMASQ_BLOCK"
     done < "$BLOCK_DOMAINS"
   fi
-  /etc/init.d/dnsmasq reload >/dev/null 2>&1 || true
+  /etc/init.d/dnsmasq restart >/dev/null 2>&1 || /etc/init.d/dnsmasq reload >/dev/null 2>&1 || true
 
   if command -v nft >/dev/null 2>&1; then
     nft delete table inet henryrouter >/dev/null 2>&1 || true
@@ -314,7 +314,7 @@ case "$ACTION" in
     ;;
 
   blocker_add)
-    t=$(get_field target)
+    t=$(get_field target | sed 's|^https\?://||; s|/.*$||' | tr 'A-Z' 'a-z')
     ty=$(get_field type)
     if [ "$ty" = "ip" ]; then
       grep -qxF "$t" "$BLOCK_IPS" 2>/dev/null || printf '%s\n' "$t" >> "$BLOCK_IPS"
