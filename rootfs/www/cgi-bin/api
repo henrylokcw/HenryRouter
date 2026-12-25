@@ -204,8 +204,10 @@ case "$ACTION" in
   set_wifi)
     s24=$(get_field ssid_24)
     k24=$(get_field key_24)
+    h24=$(get_field hidden_24)
     s5=$(get_field ssid_5)
     k5=$(get_field key_5)
+    h5=$(get_field hidden_5)
     if [ -n "$s24" ]; then
       uci set wireless.default_radio0.ssid="$s24"
       if [ -n "$k24" ]; then
@@ -215,12 +217,22 @@ case "$ACTION" in
         uci set wireless.default_radio0.encryption='none'
         uci -q delete wireless.default_radio0.key
       fi
+      if [ "$h24" = "true" ]; then
+        uci set wireless.default_radio0.hidden='1'
+      else
+        uci -q delete wireless.default_radio0.hidden
+      fi
     fi
     if [ -n "$s5" ]; then
       uci set wireless.default_radio1.ssid="$s5"
       if [ -n "$k5" ]; then
         uci set wireless.default_radio1.encryption='psk2'
         uci set wireless.default_radio1.key="$k5"
+      fi
+      if [ "$h5" = "true" ]; then
+        uci set wireless.default_radio1.hidden='1'
+      else
+        uci -q delete wireless.default_radio1.hidden
       fi
     fi
     uci commit wireless
