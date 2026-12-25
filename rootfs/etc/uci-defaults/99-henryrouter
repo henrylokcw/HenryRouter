@@ -3,6 +3,11 @@
 
 mkdir -p /etc/henryrouter /mnt/usb /tmp/dnsmasq.d
 
+# Do not overwrite existing settings on subsequent firmware upgrades
+if [ -f /etc/henryrouter/initialized ]; then
+  exit 0
+fi
+
 # Hostname & router.local resolution
 uci set system.@system[0].hostname='router'
 uci commit system
@@ -56,4 +61,5 @@ grep -q "henryrouter-autoconnect" /etc/crontabs/root || echo "* * * * * /usr/bin
 /etc/init.d/cron enable
 /etc/init.d/ksmbd enable 2>/dev/null || true
 
+touch /etc/henryrouter/initialized
 exit 0
