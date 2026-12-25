@@ -624,7 +624,38 @@ function renderSystem(s) {
         </div>
       </div>
     </div>
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h3 class="card-title">Firmware Update</h3>
+          <p class="card-sub">Upload a custom <code>.bin</code> image or check GitHub (<code>henrylokcw/HenryRouter</code>) for the latest release.</p>
+        </div>
+      </div>
+      <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center">
+        <button class="btn btn-tonal" id="gh-check-btn">Check GitHub Updates</button>
+        <label class="btn btn-outlined" style="cursor:pointer">
+          Upload .bin File
+          <input type="file" id="fw-file" accept=".bin" hidden />
+        </label>
+        <span id="fw-status" class="card-sub"></span>
+      </div>
+    </div>
   `;
+  $("#gh-check-btn").onclick = async () => {
+    $("#fw-status").textContent = "Checking GitHub…";
+    try {
+      const res = await fetch("https://api.github.com/repos/henrylokcw/HenryRouter/releases/latest");
+      if (!res.ok) throw new Error("No releases published yet on GitHub");
+      const rel = await res.json();
+      $("#fw-status").textContent = `Latest release: ${rel.tag_name || rel.name}`;
+    } catch (ex) {
+      $("#fw-status").textContent = ex.message;
+    }
+  };
+  $("#fw-file").onchange = () => {
+    const f = $("#fw-file").files[0];
+    if (f) $("#fw-status").textContent = `Selected: ${f.name} (${(f.size / 1048576).toFixed(2)} MB) — flash via SSH: scp -O ${f.name} root@192.168.8.1:/tmp/henryrouter.bin`;
+  };
   $("#pw-form").onsubmit = async (e) => {
     e.preventDefault();
     await api("change_password", { password: $("#new-pw").value });
