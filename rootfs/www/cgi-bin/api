@@ -168,6 +168,11 @@ case "$ACTION" in
       fi
       uci commit network
       uci commit wireless
+      # Save network to wifi_profiles for auto-connect & Saved WiFi list
+      PROFILES="$CONF_DIR/wifi_profiles"
+      psec="none"; [ -n "$key" ] && psec="psk2"
+      [ -f "$PROFILES" ] && grep -v "^${ssid}|" "$PROFILES" > "$PROFILES.tmp" && mv "$PROFILES.tmp" "$PROFILES"
+      printf '%s|%s|%s|%s\n' "$ssid" "$psec" "" "$key" >> "$PROFILES"
       # Ensure wwan is in the firewall wan zone for NAT/masquerading & forwarding
       uci -q add_list firewall.@zone[1].network='wwan' 2>/dev/null || true
       uci commit firewall
@@ -500,6 +505,29 @@ case "$ACTION" in
     chmod 600 "$PASS_FILE"
     json_header
     printf '{"ok":true}\n'
+    ;;
+
+  firmware_update_github)
+    url=$(get_field url)
+    if [ -z "$url" ]; then
+      json_header "400 Bad Request"
+      printf '{"ok":false,"error":"Missing release URL"}\n'
+      exit 0
+    fi
+    if ! curl -fL -sS -m 120 "$url" -o /tmp/henryrouter.bin; then
+      json_header "500 Internal Server Error"
+      printf '{"ok":false,"error":"Failed to download firmware from GitHub"}\n'
+      exit 0
+    fi
+    if ! sysupgrade -T /tmp/henryrouter.bin >/dev/null 2>&1; then
+      rm -f /tmp/henryrouter.bin
+      json_header "400 Bad Request"
+      printf '{"ok":false,"error":"Firmware verification failed (sysupgrade -T)"}\n'
+      exit 0
+    fi
+    json_header
+    printf '{"ok":true}\n'
+    (sleep 1 && sysupgrade /tmp/henryrouter.bin) >/dev/null 2>&1 &
     ;;
 
   reboot)
