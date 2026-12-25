@@ -181,7 +181,7 @@ function renderDashboard(s) {
         <div class="card-header">
           <div>
             <h3 class="card-title">Wireless Networks</h3>
-            <p class="card-sub">Cudy TR1200 Dual-Band AC1200</p>
+            <p class="card-sub">2.4 GHz &amp; 5 GHz Access Points</p>
           </div>
           <button class="btn btn-tonal btn-sm" onclick="go('wifi')">Configure</button>
         </div>
@@ -618,7 +618,7 @@ function renderSystem(s) {
       </div>
       <div class="card">
         <h3 class="card-title">Router Info &amp; Actions</h3>
-        <p class="card-sub">Hostname: <code>${esc(s.hostname || "router")}.local</code> · Firmware: HenryRouter 1.0</p>
+        <p class="card-sub">Hostname: <code>${esc(s.hostname || "router")}.local</code> · Firmware: <strong>HenryRouter v1.1.0</strong></p>
         <div style="display:flex; gap:10px; margin-top:16px; flex-wrap:wrap">
           <button class="btn btn-danger" id="reboot-btn">Reboot Router</button>
         </div>
