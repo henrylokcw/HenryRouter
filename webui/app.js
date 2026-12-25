@@ -204,12 +204,42 @@ function renderWizard() {
         </div>
         <div class="form-row" style="margin-top:10px">
           <label class="m3-field" id="w-ident-wrap" ${w.security === "wpa2-eap" ? "" : "hidden"}><span>Username / Identity</span><input id="w-ident" value="${esc(w.identity)}" /></label>
-          <label class="m3-field" id="w-key-wrap" ${w.security === "none" ? "hidden" : ""}><span>Password</span><input id="w-key" type="password" value="${esc(w.key)}" /></label>
+          <label class="m3-field" id="w-key-wrap" ${w.security === "none" ? "hidden" : ""}><span>Password</span>
+            <div class="pw-wrap"><input id="w-key" type="password" value="${esc(w.key)}" /><button type="button" class="pw-eye" id="w-key-eye">${ICONS.eye}</button></div>
+          </label>
+        </div>
+        <div style="display:flex;align-items:center;gap:10px;margin-top:12px;flex-wrap:wrap">
+          <button type="button" class="btn btn-tonal btn-sm" id="wiz-test-btn">Test Connection</button>
+          <span id="wiz-test-status" class="card-sub"></span>
         </div>
       </div>
     `;
     $("#wm-router").onclick = () => { state.wiz.mode = "router"; renderWizard(); };
     $("#wm-wisp").onclick = () => { state.wiz.mode = "wisp"; renderWizard(); };
+    if ($("#w-key-eye")) $("#w-key-eye").onclick = () => { const k = $("#w-key"); k.type = k.type === "password" ? "text" : "password"; };
+    if ($("#wiz-test-btn")) $("#wiz-test-btn").onclick = async () => {
+      captureWizardStep();
+      if (!state.wiz.ssid) { $("#wiz-test-status").textContent = "Enter an SSID first."; return; }
+      const btn = $("#wiz-test-btn"), st = $("#wiz-test-status");
+      btn.disabled = true; btn.textContent = "Testing…";
+      st.textContent = "Connecting to upstream WiFi (up to 16s)…";
+      try {
+        const r = await api("wisp_test", {
+          ssid: state.wiz.ssid, security: state.wiz.security,
+          identity: state.wiz.identity, key: state.wiz.key,
+        });
+        if (r.connected) {
+          st.innerHTML = `<span class="chip chip-online">Connected! IP: ${esc(r.ip)}</span>`;
+          state.wiz.tested = true;
+        } else {
+          st.innerHTML = `<span class="chip chip-error">${esc(r.error || "Connection failed")}</span>`;
+        }
+      } catch (ex) {
+        st.innerHTML = `<span class="chip chip-error">${esc(ex.message)}</span>`;
+      } finally {
+        btn.disabled = false; btn.textContent = "Test Connection";
+      }
+    };
     const secSel = $("#w-sec");
     if (secSel) secSel.onchange = () => {
       state.wiz.security = secSel.value;

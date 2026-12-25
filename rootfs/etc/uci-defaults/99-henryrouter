@@ -3,7 +3,8 @@
 
 mkdir -p /etc/henryrouter/vpn/profiles /mnt/usb /tmp/dnsmasq.d
 
-# Always ensure init script & cron are enabled on upgrades
+# Always ensure init script & cron are enabled on upgrades, and remove legacy version file
+rm -f /etc/henryrouter/version
 /etc/init.d/henryrouter enable 2>/dev/null || true
 /etc/init.d/uhttpd enable 2>/dev/null || true
 /etc/init.d/cron enable 2>/dev/null || true

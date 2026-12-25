@@ -118,7 +118,7 @@ fi
 
 case "$ACTION" in
   status)
-    version=$(cat "$CONF_DIR/version" 2>/dev/null || echo "v2.0.0")
+    version=$(cat /etc/henryrouter_version 2>/dev/null || echo "v2.0.1")
     hostname=$(uci -q get system.@system[0].hostname || echo "router")
     mode=$(cat "$CONF_DIR/mode" 2>/dev/null || echo "router")
     setup_done="false"; [ -f "$CONF_DIR/setup_done" ] && setup_done="true"
@@ -282,6 +282,34 @@ EOF
     [ -f "$WIFI_PROFILES" ] && grep -v "^${ssid}|" "$WIFI_PROFILES" > "$WIFI_PROFILES.tmp" && mv "$WIFI_PROFILES.tmp" "$WIFI_PROFILES"
     json_header
     printf '{"ok":true}\n'
+    ;;
+
+  wisp_test)
+    ssid=$(get_field ssid)
+    sec=$(get_field security); [ -z "$sec" ] && sec="psk2"
+    ident=$(get_field identity)
+    key=$(get_field key)
+    [ "$sec" = "psk2" ] && [ -z "$key" ] && sec="none"
+    echo "wisp" > "$CONF_DIR/mode"
+    apply_wisp_uci "$ssid" "$sec" "$ident" "$key"
+    wifi reload >/dev/null 2>&1
+    # Poll up to 16 seconds for wwan DHCP lease to confirm credentials worked
+    got_ip=""
+    i=0
+    while [ "$i" -lt 8 ]; do
+      sleep 2
+      got_ip=$(ubus call network.interface.wwan status 2>/dev/null | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null)
+      [ -n "$got_ip" ] && break
+      i=$((i + 1))
+    done
+    json_header
+    if [ -n "$got_ip" ]; then
+      save_wifi_profile "$ssid" "$sec" "$ident" "$key"
+      /usr/bin/henryrouter-led sync >/dev/null 2>&1 &
+      printf '{"ok":true,"connected":true,"ip":"%s"}\n' "$(json_escape "$got_ip")"
+    else
+      printf '{"ok":true,"connected":false,"error":"Could not connect — please check SSID, username, or password"}\n'
+    fi
     ;;
 
   captive_check)
