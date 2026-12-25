@@ -264,7 +264,55 @@ async function renderOrigin(s) {
       <p class="card-sub">Ethernet WAN uses DHCP by default. Current WAN IP: <strong>${esc(s.wan_ip || "Disconnected")}</strong></p>
       <button class="btn btn-filled" id="apply-router-btn" style="margin-top:10px">Apply Router Mode</button>
     </div>
+
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h3 class="card-title">Saved WiFi Networks</h3>
+          <p class="card-sub">Auto-connects when in range. Show or update passwords anytime.</p>
+        </div>
+      </div>
+      <div id="saved-wifi-list" class="table-wrap"></div>
+    </div>
   `;
+
+  async function loadSavedWifi() {
+    try {
+      const r = await api("wifi_profiles_list");
+      const list = r.profiles || [];
+      if (!list.length) {
+        $("#saved-wifi-list").innerHTML = `<p class="card-sub">No saved WiFi networks yet.</p>`;
+        return;
+      }
+      $("#saved-wifi-list").innerHTML = `<table><thead><tr><th>SSID</th><th>Security</th><th>Password</th><th></th></tr></thead><tbody>` +
+        list.map((p, i) => `<tr>
+          <td><strong>${esc(p.ssid)}</strong></td>
+          <td>${esc(p.security || "psk2")}</td>
+          <td><input type="password" id="spw-${i}" value="${esc(p.password || "")}" style="width:140px;padding:6px 8px;border-radius:8px;border:1px solid var(--md-outline)" /></td>
+          <td style="display:flex;gap:6px">
+            <button class="btn btn-tonal btn-sm" onclick="toggleShowPw(${i})">Show</button>
+            <button class="btn btn-filled btn-sm" onclick="saveProfilePw('${esc(p.ssid)}','${esc(p.security)}','${esc(p.identity)}',${i})">Save</button>
+            <button class="btn btn-danger btn-sm" onclick="delProfile('${esc(p.ssid)}')">Delete</button>
+          </td>
+        </tr>`).join("") + `</tbody></table>`;
+    } catch (ex) {
+      $("#saved-wifi-list").innerHTML = `<p class="form-error">${esc(ex.message)}</p>`;
+    }
+  }
+  window.toggleShowPw = (i) => {
+    const el = $(`#spw-${i}`);
+    el.type = el.type === "password" ? "text" : "password";
+  };
+  window.saveProfilePw = async (ssid, security, identity, i) => {
+    await api("wifi_profiles_save", { ssid, security, identity, password: $(`#spw-${i}`).value });
+    toast(`Updated password for ${ssid}`);
+  };
+  window.delProfile = async (ssid) => {
+    await api("wifi_profiles_delete", { ssid });
+    toast(`Removed ${ssid}`);
+    loadSavedWifi();
+  };
+  loadSavedWifi();
 
   $("#mode-router").onclick = () => {
     $("#mode-router").classList.add("active");

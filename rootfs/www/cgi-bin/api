@@ -191,6 +191,43 @@ case "$ACTION" in
     printf '{"ok":true}\n'
     ;;
 
+  wifi_profiles_list)
+    PROFILES="$CONF_DIR/wifi_profiles"
+    json_header
+    printf '{"ok":true,"profiles":['
+    first=1
+    if [ -f "$PROFILES" ]; then
+      while IFS='|' read -r ssid sec ident key; do
+        [ -z "$ssid" ] && continue
+        [ "$first" -eq 0 ] && printf ','
+        first=0
+        printf '{"ssid":"%s","security":"%s","identity":"%s","password":"%s"}' \
+          "$(json_escape "$ssid")" "$(json_escape "$sec")" "$(json_escape "$ident")" "$(json_escape "$key")"
+      done < "$PROFILES"
+    fi
+    printf ']}\n'
+    ;;
+
+  wifi_profiles_save)
+    PROFILES="$CONF_DIR/wifi_profiles"
+    ssid=$(get_field ssid)
+    sec=$(get_field security); [ -z "$sec" ] && sec="psk2"
+    ident=$(get_field identity)
+    key=$(get_field password)
+    [ -f "$PROFILES" ] && grep -v "^${ssid}|" "$PROFILES" > "$PROFILES.tmp" && mv "$PROFILES.tmp" "$PROFILES"
+    printf '%s|%s|%s|%s\n' "$ssid" "$sec" "$ident" "$key" >> "$PROFILES"
+    json_header
+    printf '{"ok":true}\n'
+    ;;
+
+  wifi_profiles_delete)
+    PROFILES="$CONF_DIR/wifi_profiles"
+    ssid=$(get_field ssid)
+    [ -f "$PROFILES" ] && grep -v "^${ssid}|" "$PROFILES" > "$PROFILES.tmp" && mv "$PROFILES.tmp" "$PROFILES"
+    json_header
+    printf '{"ok":true}\n'
+    ;;
+
   captive_check)
     out=$(/usr/bin/henryrouter-captive check 2>/dev/null)
     json_header
