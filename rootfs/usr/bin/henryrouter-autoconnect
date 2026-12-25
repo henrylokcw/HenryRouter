@@ -1,0 +1,49 @@
+#!/bin/sh
+# HenryRouter Auto-Connect for saved WISP WiFi profiles (Open, WPA2-PSK, WPA2-Enterprise)
+
+PROFILES="/etc/henryrouter/wifi_profiles"
+[ -f "$PROFILES" ] || exit 0
+[ "$(cat /etc/henryrouter/mode 2>/dev/null)" = "wisp" ] || exit 0
+
+# If wwan already has an IPv4 address, nothing to do
+if ubus call network.interface.wwan status 2>/dev/null | jsonfilter -e '@["ipv4-address"][0].address' >/dev/null 2>&1; then
+  exit 0
+fi
+
+# Scan nearby SSIDs once
+SCANNED=$(iwinfo radio0 scan 2>/dev/null | awk -F'"' '/ESSID:/{print $2}')
+[ -z "$SCANNED" ] && exit 0
+
+CURRENT_SSID=$(uci -q get wireless.wwan.ssid)
+
+while IFS='|' read -r ssid sec ident key; do
+  [ -z "$ssid" ] && continue
+  if printf '%s\n' "$SCANNED" | grep -qxF "$ssid"; then
+    [ "$CURRENT_SSID" = "$ssid" ] && exit 0
+    uci set wireless.wwan=wifi-iface
+    uci set wireless.wwan.device='radio0'
+    uci set wireless.wwan.mode='sta'
+    uci set wireless.wwan.network='wwan'
+    uci set wireless.wwan.ssid="$ssid"
+    uci -q delete wireless.wwan.key
+    uci -q delete wireless.wwan.eap_type
+    uci -q delete wireless.wwan.auth
+    uci -q delete wireless.wwan.identity
+    uci -q delete wireless.wwan.password
+    if [ "$sec" = "wpa2-eap" ]; then
+      uci set wireless.wwan.encryption='wpa2'
+      uci set wireless.wwan.eap_type='peap'
+      uci set wireless.wwan.auth='EAP-MSCHAPV2'
+      uci set wireless.wwan.identity="$ident"
+      uci set wireless.wwan.password="$key"
+    elif [ -n "$key" ]; then
+      uci set wireless.wwan.encryption='psk2'
+      uci set wireless.wwan.key="$key"
+    else
+      uci set wireless.wwan.encryption='none'
+    fi
+    uci commit wireless
+    wifi reload >/dev/null 2>&1 &
+    exit 0
+  fi
+done < "$PROFILES"

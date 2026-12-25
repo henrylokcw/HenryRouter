@@ -46,9 +46,10 @@ uci commit uhttpd
 # Default mode
 echo "router" > /etc/henryrouter/mode
 
-# Cron job for parental controls (every minute)
+# Cron job for parental controls & auto-connect (every minute)
 touch /etc/crontabs/root
 grep -q "henryrouter-parental" /etc/crontabs/root || echo "* * * * * /usr/bin/henryrouter-parental" >> /etc/crontabs/root
+grep -q "henryrouter-autoconnect" /etc/crontabs/root || echo "* * * * * /usr/bin/henryrouter-autoconnect" >> /etc/crontabs/root
 
 # Enable services
 /etc/init.d/uhttpd enable

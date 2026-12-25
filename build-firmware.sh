@@ -7,7 +7,7 @@ BUILD_DIR="$ROOT_DIR/build"
 OPENWRT_VER="${OPENWRT_VER:-24.10.0}"
 TARGET="ramips"
 SUBTARGET="mt76x8"
-PROFILE="cudy_tr1200-v1"
+PROFILE="${PROFILE:-cudy_tr1200-v1}"
 
 IB_NAME="openwrt-imagebuilder-${OPENWRT_VER}-${TARGET}-${SUBTARGET}.Linux-x86_64"
 IB_URL="https://downloads.openwrt.org/releases/${OPENWRT_VER}/targets/${TARGET}/${SUBTARGET}/${IB_NAME}.tar.zst"
@@ -25,7 +25,8 @@ cp -a "$ROOT_DIR/webui/"* "$STAGE/www/"
 chmod +x "$STAGE/www/cgi-bin/api" \
          "$STAGE/etc/uci-defaults/99-henryrouter" \
          "$STAGE/usr/bin/henryrouter-captive" \
-         "$STAGE/usr/bin/henryrouter-parental"
+         "$STAGE/usr/bin/henryrouter-parental" \
+         "$STAGE/usr/bin/henryrouter-autoconnect"
 
 # 2. Download OpenWrt ImageBuilder if not cached
 if [ ! -d "$IB_DIR" ]; then
@@ -35,7 +36,7 @@ if [ ! -d "$IB_DIR" ]; then
 fi
 
 # 3. Build firmware image
-PACKAGES="uhttpd uhttpd-mod-ubus curl ca-bundle wireguard-tools kmod-wireguard openvpn-openssl kmod-usb-storage kmod-fs-ext4 kmod-fs-vfat kmod-fs-exfat block-mount ksmbd-server kmod-fs-ksmbd dnsmasq nftables"
+PACKAGES="-wpad-basic-mbedtls wpad-mbedtls uhttpd uhttpd-mod-ubus curl ca-bundle wireguard-tools kmod-wireguard openvpn-openssl kmod-usb-storage kmod-fs-ext4 kmod-fs-vfat kmod-fs-exfat block-mount ksmbd-server kmod-fs-ksmbd dnsmasq nftables"
 
 echo "Building HenryRouter image for ${PROFILE}..."
 make -C "$IB_DIR" image \
